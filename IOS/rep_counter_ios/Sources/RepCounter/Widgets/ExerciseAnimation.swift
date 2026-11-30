@@ -65,31 +65,23 @@ private struct PhotoDemoView: View {
                             .opacity(i == index ? 1 : 0)
                     }
                 }
-                .frame(maxWidth: .infinity)
-                .aspectRatio(3 / 2, contentMode: .fit)
-                .background(Color.black, in: RoundedRectangle(cornerRadius: kRadius))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(c.surface)
                 .clipShape(RoundedRectangle(cornerRadius: kRadius))
                 .overlay(alignment: .bottomLeading) {
-                    Text(index == 0 ? "INICIO" : "FINAL")
-                        .font(.text(11, .semibold))
-                        .tracking(1.1)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
-                        .padding(8)
+                    Text(index == 0 ? "Inicio" : "Final")
+                        .font(.text(12, .semibold))
+                        .foregroundStyle(c.bg)
+                        .padding(.horizontal, 12)
+                        .frame(height: 26)
+                        .background(c.ink.opacity(0.7), in: Capsule())
+                        .padding(12)
                 }
-                .overlay {
-                    if !playing {
-                        AppIcon(.play, size: 24, color: c.btnInk, strokeWidth: 2)
-                            .frame(width: 64, height: 64)
-                            .background(c.btnBg, in: Circle())
-                    }
-                }
+                .overlay(alignment: .bottomTrailing) { DemoPlayMark(playing: playing) }
             }
             .accessibilityHint("Posición inicial y final de \(exercise.name)")
             Text("Fotos: free-exercise-db (dominio público)")
-                .font(.text(12))
+                .font(.text(12, .medium))
                 .foregroundStyle(c.ink3)
         }
         .task(id: playing) {
@@ -100,6 +92,20 @@ private struct PhotoDemoView: View {
                 withAnimation(.easeInOut(duration: 0.45)) { index = (index + 1) % photos.count }
             }
         }
+    }
+}
+
+/// What tapping the demonstration does. The whole card is the button.
+private struct DemoPlayMark: View {
+    let playing: Bool
+    @Environment(\.colors) private var c
+
+    var body: some View {
+        AppIcon(playing ? .pause : .play, size: 20, color: c.ink)
+            .frame(width: 44, height: 44)
+            .background(c.fill, in: Circle())
+            .padding(12)
+            .accessibilityHidden(true)
     }
 }
 
@@ -173,19 +179,12 @@ struct ExerciseAnimationView: View {
                         .padding(.vertical, 8)
                         // The drawings have a white background in both themes.
                         .background(Color.white, in: RoundedRectangle(cornerRadius: kRadius))
-                        .overlay(RoundedRectangle(cornerRadius: kRadius).strokeBorder(c.line, lineWidth: 1))
-                        .overlay {
-                            if !playing {
-                                AppIcon(.play, size: 24, color: c.btnInk, strokeWidth: 2)
-                                    .frame(width: 64, height: 64)
-                                    .background(c.btnBg, in: Circle())
-                            }
-                        }
+                        .overlay(alignment: .bottomTrailing) { DemoPlayMark(playing: playing) }
                 }
                 .accessibilityHint("Animación de \(exercise.name)")
                 // Required by the media license.
                 Text("Animación © Gym visual — gymvisual.com")
-                    .font(.text(12))
+                    .font(.text(12, .medium))
                     .foregroundStyle(c.ink3)
             }
         }

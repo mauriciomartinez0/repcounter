@@ -15,9 +15,11 @@ struct SettingsScreen: View {
         if pending > 0 {
             let ok = await confirm(
                 title: "¿Cerrar sesión sin subir todo?",
-                message: "Hay \(pending) \(plural(pending, "cambio", "cambios")) que todavía no llegó al "
-                    + "servidor, probablemente por falta de internet. Si cierras sesión ahora, se pierden.",
-                confirmLabel: "Cerrar sesión"
+                message: "Hay \(pending) \(plural(pending, "cambio", "cambios")) que todavía no "
+                    + "\(plural(pending, "llegó", "llegaron")) al servidor, probablemente por falta de internet. "
+                    + "Si cierras sesión ahora, \(plural(pending, "se pierde", "se pierden")).",
+                confirmLabel: "Cerrar sesión",
+                destructive: true
             )
             if !ok { return }
         }
@@ -27,125 +29,150 @@ struct SettingsScreen: View {
         await auth.signOut()
     }
 
-    private func accountRow(_ label: String, _ value: String) -> some View {
+    private func accountRow(_ label: String, _ value: String, size: CGFloat = 17) -> some View {
         HStack(spacing: 16) {
-            Text(label).font(.text(16)).foregroundStyle(c.ink2)
+            Text(label).font(.text(17)).foregroundStyle(c.ink)
             Text(value)
-                .font(.text(17, .medium))
-                .foregroundStyle(c.ink)
+                .font(.text(size))
+                .foregroundStyle(c.ink2)
                 .lineLimit(1)
+                .truncationMode(.middle)
+                .minimumScaleFactor(0.85)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .frame(height: 64)
-        .bottomRule(c.line)
+        .padding(.horizontal, 16)
+        .frame(height: 52)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionTitle(title)
+            content()
+        }
+    }
+
+    private var developerRow: some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Modo desarrollador").font(.text(17)).foregroundStyle(c.ink)
+                Text("Graba cada serie con los datos del sensor para revisar el conteo.")
+                    .font(.text(13))
+                    .foregroundStyle(c.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            AppSwitch(value: settings.developerMode, label: "Modo desarrollador") {
+                settings.setDeveloperMode($0)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
     }
 
     var body: some View {
         VStack(spacing: 0) {
             BackHeader()
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    Spacer().frame(height: 8)
-                    Text("Ajustes")
-                        .font(.text(36, .medium))
-                        .foregroundStyle(c.ink)
-                    Spacer().frame(height: 32)
-                    AppLabel("Apariencia")
-                    Spacer().frame(height: 4)
-                    HStack {
-                        Text("Modo oscuro")
-                            .font(.text(19, .medium))
-                            .foregroundStyle(c.ink)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        AppSwitch(value: settings.darkMode, label: "Modo oscuro") { settings.setDarkMode($0) }
-                    }
-                    .frame(height: 84)
-                    .bottomRule(c.line)
-                    Spacer().frame(height: 32)
-                    AppLabel("Cuenta")
-                    Spacer().frame(height: 4)
-                    accountRow("Nombre", auth.user?.name ?? "—")
-                    accountRow("Correo", auth.user?.email ?? "—")
-                    Spacer().frame(height: 32)
-                    AppLabel("Sincronización")
-                    Spacer().frame(height: 4)
-                    SyncStatusRow()
-                    Spacer().frame(height: 32)
-                    AppLabel("Desarrollador")
-                    Spacer().frame(height: 4)
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Modo desarrollador")
-                                .font(.text(19, .medium))
-                                .foregroundStyle(c.ink)
-                            Text("Graba cada serie con los datos del sensor para revisar el conteo.")
-                                .font(.text(14))
-                                .foregroundStyle(c.ink2)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        AppSwitch(value: settings.developerMode, label: "Modo desarrollador") {
-                            settings.setDeveloperMode($0)
-                        }
-                    }
-                    .padding(.vertical, 16)
-                    .bottomRule(c.line)
-                    if settings.developerMode {
-                        Pressable(action: { Router.shared.push(.devPanel) }, label: "Abrir el panel desarrollador") {
-                            HStack {
-                                Text("Panel desarrollador")
-                                    .font(.text(19, .medium))
-                                    .foregroundStyle(c.ink)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                AppIcon(.forward, size: 20, color: c.ink2)
+                VStack(alignment: .leading, spacing: 24) {
+                    ScreenTitle("Ajustes")
+                    section("Apariencia") {
+                        ListCard {
+                            ListRow("Modo oscuro", icon: .moon) {
+                                AppSwitch(value: settings.darkMode, label: "Modo oscuro") { settings.setDarkMode($0) }
                             }
-                            .frame(height: 64)
-                            .bottomRule(c.line)
                         }
                     }
-                    Spacer().frame(height: 16)
+                    section("Cuenta") {
+                        ListCard {
+                            accountRow("Nombre", auth.user?.name ?? "—")
+                            RowDivider()
+                            accountRow("Correo", auth.user?.email ?? "—", size: 15)
+                        }
+                    }
+                    section("Sincronización") { SyncStatusCard() }
+                    section("Desarrollador") {
+                        ListCard {
+                            developerRow
+                            if settings.developerMode {
+                                RowDivider()
+                                ListRow("Panel desarrollador", icon: .code, chevron: true,
+                                        action: { Router.shared.push(.devPanel) })
+                            }
+                        }
+                    }
                 }
-                .padding(.horizontal, kGutter)
+                .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 24, trailing: kGutter))
             }
-            SecondaryButton("Cerrar sesión") { Task { await signOut() } }
-                .padding(EdgeInsets(top: 16, leading: kGutter, bottom: 32, trailing: kGutter))
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                signOutButton
+                    .padding(EdgeInsets(top: 12, leading: kGutter, bottom: 12, trailing: kGutter))
+                    .background(c.bg.ignoresSafeArea())
+            }
+        }
+    }
+
+    private var signOutButton: some View {
+        Pressable(action: { Task { await signOut() } }) {
+            Text("Cerrar sesión")
+                .font(.text(17, .semibold))
+                .foregroundStyle(c.red)
+                .frame(maxWidth: .infinity)
+                .frame(height: 56)
+                .background(c.fill, in: RoundedRectangle(cornerRadius: kRadius))
         }
     }
 }
 
-private struct SyncStatusRow: View {
+private struct SyncStatusCard: View {
     @Environment(GymRepository.self) private var repo
     @Environment(\.colors) private var c
 
-    private var status: String {
+    private var lastSync: String? {
+        repo.lastSyncedAt.map { "\(formatDay($0)), \(formatTime($0))" }
+    }
+
+    private var status: (title: String, detail: String?) {
         let pending = repo.pendingChanges
         switch repo.syncStatus {
-        case .syncing: return "Sincronizando…"
-        case .offline: return "Sin conexión. Se reintenta solo."
-        case .error: return "El servidor no respondió bien. Se reintenta solo."
+        case .syncing: return ("Sincronizando…", nil)
+        case .offline: return ("Sin conexión", "Se reintenta solo.")
+        case .error: return ("El servidor no respondió bien", "Se reintenta solo.")
         case .idle where pending > 0:
-            return "\(pending) \(plural(pending, "cambio pendiente", "cambios pendientes"))"
+            return ("\(pending) \(plural(pending, "cambio pendiente", "cambios pendientes"))", nil)
         case .idle:
-            guard let last = repo.lastSyncedAt else { return "Todavía no se sincroniza." }
-            let parts = Calendar.current.dateComponents([.hour, .minute], from: last)
-            return "Al día · \(formatDay(last)), \(parts.hour ?? 0):\(String(format: "%02d", parts.minute ?? 0))"
+            guard let lastSync else { return ("Todavía no se sincroniza", nil) }
+            return ("Al día", lastSync)
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(status)
-                    .font(.text(17, .medium))
-                    .foregroundStyle(c.ink)
+        let status = self.status
+        VStack(alignment: .leading, spacing: 12) {
+            ListCard {
+                HStack(spacing: 12) {
+                    AppIcon(.cloud, color: c.ink)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(status.title)
+                            .font(.text(17))
+                            .foregroundStyle(c.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let detail = status.detail {
+                            Text(detail).font(.text(13)).foregroundStyle(c.ink2)
+                        }
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                TextAction(label: "Sincronizar", colorKey: \.ink, weight: .semibold,
-                           action: repo.syncStatus == .syncing ? nil : { Task { await repo.sync() } })
+                    TextAction(label: "Sincronizar", colorKey: \.ink, weight: .semibold, size: 15,
+                               action: repo.syncStatus == .syncing ? nil : { Task { await repo.sync() } })
+                        .fixedSize()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .frame(minHeight: 68)
             }
             if let issue = repo.syncIssue {
-                Text(issue).font(.text(14)).foregroundStyle(c.ink2)
+                NoteBox(issue, kind: .warning)
             }
         }
-        .padding(.vertical, 14)
-        .bottomRule(c.line)
     }
 }

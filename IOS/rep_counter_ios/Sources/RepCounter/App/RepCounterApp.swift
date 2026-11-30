@@ -139,7 +139,7 @@ struct RootView: View {
         .environment(services.auth)
         .environment(services.settings)
         .environment(services.sensor)
-        .preferredColorScheme(colors.isDark ? .dark : .light)
+        .preferredColorScheme(colors.isDark && !router.limeScreen ? .dark : .light)
         .tint(colors.ink)
         .onChange(of: services.auth.signedIn) { wasSignedIn, signedIn in
             // Back to the login screen whenever the session ends: signing out,

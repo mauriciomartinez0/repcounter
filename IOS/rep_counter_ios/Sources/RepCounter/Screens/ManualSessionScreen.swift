@@ -110,7 +110,8 @@ struct ManualSessionScreen: View {
                 let sure = await confirm(
                     title: "¿Descartar esta sesión?",
                     message: "No se guarda nada de lo que pusiste.",
-                    confirmLabel: "Descartar"
+                    confirmLabel: "Descartar",
+                    destructive: true
                 )
                 guard sure else { return }
             }
@@ -148,63 +149,66 @@ struct ManualSessionScreen: View {
     var body: some View {
         let exerciseIds = Self.exerciseIds(sets)
         VStack(spacing: 0) {
-            BackHeader(onBack: leave)
+            ModalHeader(title: "Agregar sesión", onCancel: leave)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("Agregar sesión")
-                        .font(.text(36, .medium))
-                        .foregroundStyle(c.ink)
-                    Spacer().frame(height: 6)
                     Text("Para un entrenamiento que no registró el sensor.")
-                        .font(.text(16))
+                        .font(.text(15))
                         .foregroundStyle(c.ink2)
 
-                    AppLabel("Rutina").padding(.top, 28)
-                    Spacer().frame(height: 12)
-                    FlowLayout(spacing: 8, runSpacing: 8) {
+                    Text("Rutina")
+                        .font(.text(15, .semibold))
+                        .foregroundStyle(c.ink2)
+                        .padding(.top, 20)
+                        .padding(.bottom, 4)
+                    ChipRow {
                         FillChip(label: "Libre", selected: routineId == nil) { choose(nil) }
                         ForEach(repo.routines) { r in
                             FillChip(label: r.name, selected: r.id == routineId) { choose(r.id) }
                         }
                     }
+                    .padding(.horizontal, -kGutter)
 
                     if routineId == nil {
                         AppTextField(label: "Nombre", hint: "Entrenamiento libre", text: $name,
                                      focus: $nameFocused, submitLabel: .done)
-                            .padding(.top, 20)
+                            .padding(.top, 16)
                     }
 
-                    AppLabel("Cuándo").padding(.top, 28)
+                    SectionTitle("Cuándo")
+                        .padding(.top, 28)
+                        .padding(.bottom, 8)
                     SessionTimeFields(start: $startedAt, minutes: minutes) { minutes = $0 }
 
-                    AppLabel("Ejercicios").padding(.top, 28)
-                    Spacer().frame(height: 4)
+                    SectionTitle("Ejercicios")
+                        .padding(.top, 28)
+                        .padding(.bottom, 8)
+                    ListCard {
+                        ForEach(exerciseIds, id: \.self) { id in
+                            let name = repo.exercise(id)?.name ?? id
+                            SummaryExerciseRow(name: name, sets: sets.filter { $0.exerciseId == id },
+                                               last: false, onTap: { edit(id, name) })
+                        }
+                        ListRow("Agregar ejercicio", icon: .plus, action: addExercise)
+                            .accessibilityLabel("Agregar un ejercicio")
+                    }
                     Text(sets.isEmpty
                         ? "Agrega los ejercicios que hiciste, o elige una rutina para empezar con su plan."
                         : "Toca un ejercicio para cambiar repeticiones y peso, agregar o eliminar series.")
-                        .font(.text(14))
+                        .font(.text(13))
                         .foregroundStyle(c.ink2)
-                    Spacer().frame(height: 4)
-                    ForEach(exerciseIds, id: \.self) { id in
-                        let name = repo.exercise(id)?.name ?? id
-                        SummaryExerciseRow(name: name, sets: sets.filter { $0.exerciseId == id },
-                                           last: false, onTap: { edit(id, name) })
-                    }
-                    Pressable(action: addExercise, label: "Agregar un ejercicio") {
-                        HStack(spacing: 10) {
-                            AppIcon(.plus, size: 20, color: c.ink)
-                            Text("Agregar ejercicio")
-                                .font(.text(16, .semibold))
-                                .foregroundStyle(c.ink)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .frame(height: 52)
-                    }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 24, trailing: kGutter))
             }
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             PrimaryButton("Guardar sesión", action: sets.isEmpty ? nil : save)
-                .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 32, trailing: kGutter))
+                .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 12, trailing: kGutter))
+                .background(c.bg.ignoresSafeArea(edges: .bottom))
         }
         // The swipe would drop what was entered; the back arrow asks first.
         .blocksBack(.manualSession, !sets.isEmpty)

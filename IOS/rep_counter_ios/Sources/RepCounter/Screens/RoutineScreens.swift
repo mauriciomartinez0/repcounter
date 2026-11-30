@@ -40,6 +40,143 @@ func routinePositions(_ items: [RoutineItem]) -> [RoutinePosition] {
     }
 }
 
+/// How a plan is drawn: normal exercises that follow each other share a
+/// card, a pair ("biserie") has its own.
+struct RoutineSection: Identifiable {
+    var indices: [Int]
+    let isPair: Bool
+
+    var id: Int { indices.first ?? -1 }
+}
+
+func routineSections(_ items: [RoutineItem]) -> [RoutineSection] {
+    var sections: [RoutineSection] = []
+    for i in items.indices {
+        if let partner = items.partner(of: i) {
+            if partner > i { sections.append(RoutineSection(indices: [i, partner], isPair: true)) }
+        } else if let last = sections.last, !last.isPair {
+            sections[sections.count - 1].indices.append(i)
+        } else {
+            sections.append(RoutineSection(indices: [i], isPair: false))
+        }
+    }
+    return sections
+}
+
+/// "Biserie · 3 rondas".
+func pairTitle(_ a: RoutineItem, _ b: RoutineItem) -> String {
+    let rounds = min(a.sets, b.sets)
+    return "Biserie · \(rounds) \(plural(rounds, "ronda", "rondas"))"
+}
+
+/// The cards of a plan. `row` draws the item at an index.
+struct RoutinePlan<Row: View>: View {
+    let items: [RoutineItem]
+    /// Where the line between two rows of a card starts.
+    var dividerInset: CGFloat = 52
+    @ViewBuilder let row: (Int) -> Row
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ForEach(routineSections(items)) { section in
+                VStack(alignment: .leading, spacing: 8) {
+                    if section.isPair {
+                        SectionTitle(pairTitle(items[section.indices[0]], items[section.indices[1]]))
+                    }
+                    ListCard {
+                        ForEach(section.indices, id: \.self) { i in
+                            if i != section.indices.first && !section.isPair {
+                                RowDivider(inset: dividerInset)
+                            }
+                            row(i)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One exercise of a plan: its number or letter, name, plan, alternatives
+/// and where the sensor goes.
+struct RoutinePlanRow: View {
+    let position: RoutinePosition
+    var showsNumber = true
+    let name: String
+    let line: String
+    let alternatives: [String]
+    var placement: SensorPlacement?
+    @Environment(\.colors) private var c
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let letter = position.letter {
+                PairRail(letter: letter)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Biserie \(position.number), \(letter)")
+            } else if showsNumber {
+                Text("\(position.number)")
+                    .font(.number(32))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .foregroundStyle(c.ink3)
+                    .frame(width: 24, alignment: .leading)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                    .font(.text(17, .semibold))
+                    .foregroundStyle(c.ink)
+                    .lineLimit(1)
+                Text(line)
+                    .font(.text(13))
+                    .foregroundStyle(c.ink2)
+                    .lineLimit(2)
+                ForEach(Array(alternatives.enumerated()), id: \.offset) { _, alternative in
+                    AlternativeLine(name: alternative, size: 13)
+                }
+            }
+            .multilineTextAlignment(.leading)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
+            if let placement { PlacementPill(placement: placement) }
+        }
+        .padding(.horizontal, 16)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The badge of a pair, centered, with the line that reaches the other one.
+private struct PairRail: View {
+    let letter: String
+    @Environment(\.colors) private var c
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(letter == "B" ? c.control : .clear).frame(width: 2)
+            LetterBadge(letter)
+            Rectangle().fill(letter == "A" ? c.control : .clear).frame(width: 2)
+        }
+        .frame(width: 24)
+        .frame(maxHeight: .infinity)
+    }
+}
+
+private struct PlacementPill: View {
+    let placement: SensorPlacement
+    @Environment(\.colors) private var c
+
+    var body: some View {
+        Text(placement.label)
+            .font(.text(12, .medium))
+            .foregroundStyle(c.ink2)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 10)
+            .frame(height: 24)
+            .background(c.fill, in: Capsule())
+    }
+}
+
 struct RoutinesTab: View {
     @Environment(GymRepository.self) private var repo
     @Environment(\.colors) private var c
@@ -48,9 +185,16 @@ struct RoutinesTab: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TabHeader(title: "Rutinas")
+            TabHeader(title: "Rutinas") {
+                if ordering {
+                    TextAction(label: "Listo", colorKey: \.ink, weight: .semibold, size: 17) { ordering = false }
+                } else if repo.routines.count > 1 {
+                    TextAction(label: "Ordenar", weight: .semibold, size: 15) { ordering = true }
+                        .accessibilityLabel("Ordenar las rutinas")
+                }
+            }
             if ordering {
-                RoutineOrderList { ordering = false }
+                RoutineOrderList()
             } else {
                 list
             }
@@ -61,90 +205,48 @@ struct RoutinesTab: View {
     }
 
     private var list: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if repo.routines.count > 1 {
-                        HStack {
-                            Spacer()
-                            Pressable(action: { ordering = true }, label: "Ordenar las rutinas") {
-                                HStack(spacing: 6) {
-                                    AppIcon(.dragHandle, size: 18, color: c.ink)
-                                    Text("Ordenar").font(.text(15, .semibold)).foregroundStyle(c.ink)
-                                }
-                                .frame(minHeight: 44)
-                            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if repo.routines.isEmpty && repo.lastSyncedAt == nil && repo.syncStatus != .idle {
+                    Group {
+                        if repo.syncStatus == .syncing {
+                            NoteBox("Cargando tus rutinas…")
+                        } else {
+                            NoteBox("No se pudieron cargar tus rutinas. Revisa tu internet; se reintenta solo.",
+                                    kind: .warning, icon: .warning)
                         }
                     }
-                    Rule()
-                    if repo.routines.isEmpty && repo.lastSyncedAt == nil && repo.syncStatus != .idle {
-                        Text(repo.syncStatus == .syncing
-                            ? "Cargando tus rutinas…"
-                            : "No se pudieron cargar tus rutinas. Revisa tu internet; se reintenta solo.")
-                            .font(.text(16))
-                            .foregroundStyle(c.ink2)
-                            .padding(.vertical, 24)
-                    }
+                    .padding(.bottom, 16)
+                }
+                ListCard {
                     ForEach(repo.routines) { routine in
-                        Pressable(action: { Router.shared.push(.routineDetail(routine.id)) }) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(routine.name)
-                                    .font(.text(26, .medium))
-                                    .foregroundStyle(c.ink)
-                                    .lineLimit(1)
-                                Text(routineSubtitle(routine))
-                                    .font(.text(15))
-                                    .foregroundStyle(c.ink2)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .frame(height: 96)
-                            .bottomRule(c.line)
-                        }
+                        ListRow(routine.name, subtitle: routineSubtitle(routine), semibold: true, chevron: true,
+                                action: { Router.shared.push(.routineDetail(routine.id)) })
+                        RowDivider()
                     }
-                    Pressable(action: { Router.shared.push(.routineEditor(nil)) }) {
-                        HStack(spacing: 12) {
-                            AppIcon(.plus, color: c.ink)
-                            Text("Nueva rutina").font(.text(18, .semibold)).foregroundStyle(c.ink)
-                            Spacer(minLength: 0)
-                        }
-                        .frame(height: 72)
-                        .bottomRule(c.line)
-                    }
-                    Pressable(action: { Router.shared.push(.routineLibrary) },
-                              label: "Biblioteca de rutinas: programas para copiar") {
-                        HStack(spacing: 12) {
-                            AppIcon(.barbell, color: c.ink)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Biblioteca de rutinas").font(.text(18, .semibold)).foregroundStyle(c.ink)
-                                Text("Programas conocidos para copiar.").font(.text(14)).foregroundStyle(c.ink2)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .frame(height: 72)
-                    }
+                    ListRow("Nueva rutina", icon: .plus, action: { Router.shared.push(.routineEditor(nil)) })
                 }
-                .padding(.horizontal, kGutter)
-            }
-            Pressable(action: { Router.shared.homeTab = 1 }) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Entrenamiento libre").font(.text(17, .semibold)).foregroundStyle(c.ink)
-                    Text("Sin rutina. Eliges ejercicios sobre la marcha.")
-                        .font(.text(14))
-                        .foregroundStyle(c.ink2)
+                SectionTitle("Más formas de entrenar")
+                    .padding(.top, 32)
+                    .padding(.bottom, 8)
+                ListCard {
+                    ListRow("Biblioteca de rutinas", subtitle: "Programas conocidos para copiar.", icon: .book,
+                            chevron: true, action: { Router.shared.push(.routineLibrary) })
+                        .accessibilityLabel("Biblioteca de rutinas: programas para copiar")
+                    RowDivider(inset: 52)
+                    ListRow("Entrenamiento libre", subtitle: "Sin rutina. Eliges sobre la marcha.",
+                            icon: .dumbbell, chevron: true, action: { Router.shared.homeTab = 1 })
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: 92)
-                .topRule(c.line)
             }
-            .padding(.horizontal, kGutter)
+            .padding(EdgeInsets(top: 12, leading: kGutter, bottom: 16, trailing: kGutter))
         }
+        .contentMargins(.bottom, kTabBarInset, for: .scrollContent)
     }
 }
 
 /// The routines, to put in order: drag a row by its handle, or use the
 /// arrows. Every move is saved right away; "Listo" only closes.
 private struct RoutineOrderList: View {
-    let onDone: () -> Void
     @Environment(GymRepository.self) private var repo
     @Environment(\.colors) private var c
 
@@ -165,56 +267,65 @@ private struct RoutineOrderList: View {
 
     var body: some View {
         let routines = repo.routines
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Arrastra desde ☰ o usa las flechas. La primera queda arriba.")
-                    .font(.text(14))
-                    .foregroundStyle(c.ink2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                TextAction(label: "Listo", colorKey: \.ink, weight: .semibold, action: onDone)
-            }
-            .padding(.horizontal, kGutter)
-            List {
-                ForEach(Array(routines.enumerated()), id: \.element.id) { i, routine in
-                    HStack(spacing: 4) {
-                        AppIcon(.dragHandle, color: c.ink2)
-                            .frame(width: 44, height: 72)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(routine.name)
-                                .font(.text(20, .medium))
-                                .foregroundStyle(c.ink)
-                                .lineLimit(1)
-                            Text(routineSubtitle(routine))
-                                .font(.text(14))
-                                .foregroundStyle(c.ink2)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        arrow(.arrowUp, "Subir \(routine.name)", i > 0 ? { step(i, by: -1) } : nil)
-                        arrow(.arrowDown, "Bajar \(routine.name)",
-                              i < routines.count - 1 ? { step(i, by: 1) } : nil)
+        List {
+            NoteBox("Arrastra desde el asa o usa las flechas. La primera queda arriba.")
+                .padding(EdgeInsets(top: 4, leading: kGutter, bottom: 16, trailing: kGutter))
+                .clearListRow()
+            ForEach(Array(routines.enumerated()), id: \.element.id) { i, routine in
+                let last = i == routines.count - 1
+                HStack(spacing: 8) {
+                    AppIcon(.dragHandle, color: c.ink3)
+                        .frame(width: 44, height: 76)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(routine.name)
+                            .font(.text(17, .semibold))
+                            .foregroundStyle(c.ink)
+                            .lineLimit(1)
+                        Text(routineSubtitle(routine))
+                            .font(.text(13))
+                            .foregroundStyle(c.ink2)
+                            .lineLimit(1)
                     }
-                    .padding(.trailing, kGutter - 8)
-                    .bottomRule(c.line)
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(c.bg)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    arrow(.arrowUp, "Subir \(routine.name)", i > 0 ? { step(i, by: -1) } : nil)
+                    arrow(.arrowDown, "Bajar \(routine.name)", last ? nil : { step(i, by: 1) })
                 }
-                .onMove(perform: move)
+                .padding(.leading, 4)
+                .padding(.trailing, 12)
+                .frame(height: 76)
+                .overlay(alignment: .bottom) { if !last { RowDivider() } }
+                .background(c.surface, in: UnevenRoundedRectangle(
+                    topLeadingRadius: i == 0 ? kRadius : 0, bottomLeadingRadius: last ? kRadius : 0,
+                    bottomTrailingRadius: last ? kRadius : 0, topTrailingRadius: i == 0 ? kRadius : 0))
+                .padding(.horizontal, kGutter)
+                .clearListRow()
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .environment(\.defaultMinListRowHeight, 0)
+            .onMove(perform: move)
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, 0)
+        .contentMargins(.bottom, kTabBarInset, for: .scrollContent)
     }
 
     private func arrow(_ icon: AppIconKind, _ label: String, _ action: (() -> Void)?) -> some View {
         Pressable(action: action, label: label) {
             AppIcon(icon, size: 20, color: c.ink)
                 .frame(width: 44, height: 44)
-                .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
-                .opacity(action == nil ? 0.3 : 1)
+                .background(c.fill, in: Circle())
+                .opacity(action == nil ? 0.4 : 1)
         }
+    }
+}
+
+private extension View {
+    /// A list row that only shows what it draws: no inset, separator or
+    /// background of its own.
+    func clearListRow() -> some View {
+        listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
     }
 }
 
@@ -231,94 +342,53 @@ struct RoutineDetailScreen: View {
             VStack(spacing: 0) {
                 BackHeader()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Spacer().frame(height: 8)
-                        Text(routine.name)
-                            .font(.text(36, .medium))
-                            .foregroundStyle(c.ink)
-                        Spacer().frame(height: 6)
-                        Text(routineSubtitle(routine)).font(.text(16)).foregroundStyle(c.ink2)
-                        Spacer().frame(height: 20)
+                    VStack(alignment: .leading, spacing: 20) {
+                        ScreenTitle(routine.name, subtitle: routineSubtitle(routine))
                         HStack(spacing: 8) {
-                            SmallButton("Editar") { Router.shared.push(.routineEditor(routine)) }
-                            SmallButton("Duplicar") {
+                            SecondaryButton("Editar", height: 44, fontSize: 15) {
+                                Router.shared.push(.routineEditor(routine))
+                            }
+                            SecondaryButton("Duplicar", height: 44, fontSize: 15) {
                                 let copy = repo.duplicateRoutine(routine.id)
                                 Router.shared.replaceTop(with: .routineDetail(copy.id))
                                 showMessage("Rutina duplicada.")
                             }
-                            SmallButton("Progreso") { Router.shared.push(.routineProgress(routine.id)) }
+                            SecondaryButton("Progreso", height: 44, fontSize: 15) {
+                                Router.shared.push(.routineProgress(routine.id))
+                            }
                         }
-                        Spacer().frame(height: 12)
                         if items.isEmpty {
-                            Text("Esta rutina no tiene ejercicios. Agrégalos desde Editar.")
-                                .font(.text(16))
-                                .foregroundStyle(c.ink2)
-                                .padding(.top, 24)
+                            NoteBox("Esta rutina no tiene ejercicios. Agrégalos desde Editar.")
                         }
-                        ForEach(Array(items.enumerated()), id: \.offset) { i, item in
-                            ItemRow(position: positions[i], item: item, exercise: repo.exercise(item.exerciseId),
-                                    alternatives: item.alternativeIds.compactMap(repo.exercise),
-                                    last: i == items.count - 1)
+                        RoutinePlan(items: items) { i in
+                            row(items[i], position: positions[i])
                         }
                     }
-                    .padding(.horizontal, kGutter)
+                    .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 24, trailing: kGutter))
                 }
-                PrimaryButton("Empezar entrenamiento", action: items.isEmpty ? nil : {
-                    startRoutine(routine, repo: repo, sensor: sensor)
-                })
-                .padding(EdgeInsets(top: 16, leading: kGutter, bottom: 32, trailing: kGutter))
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    BottomAction {
+                        PrimaryButton("Empezar entrenamiento", action: items.isEmpty ? nil : {
+                            startRoutine(routine, repo: repo, sensor: sensor)
+                        })
+                    }
+                }
             }
         } else {
             // Deleted from the editor.
             Color.clear
         }
     }
-}
 
-private struct ItemRow: View {
-    let position: RoutinePosition
-    let item: RoutineItem
-    let exercise: Exercise?
-    let alternatives: [Exercise]
-    let last: Bool
-    @Environment(\.colors) private var c
-
-    var body: some View {
-        Pressable(action: exercise.map { e in {
+    private func row(_ item: RoutineItem, position: RoutinePosition) -> some View {
+        let exercise = repo.exercise(item.exerciseId)
+        let alternatives = item.alternativeIds.compactMap(repo.exercise)
+        return Pressable(action: exercise.map { e in {
             Router.shared.push(.exerciseDetail(e, options: alternatives.isEmpty ? [] : [e] + alternatives))
         } }) {
-            HStack(spacing: 0) {
-                Text("\(position.number)\(position.letter ?? "")")
-                    .font(.number(22))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .foregroundStyle(c.ink3)
-                    .frame(width: 32, alignment: .leading)
-                    .accessibilityLabel(position.letter.map { "Biserie \(position.number), \($0)" }
-                        ?? "\(position.number)")
-                VStack(alignment: .leading, spacing: 4) {
-                    if position.letter == "A" {
-                        AppLabel("Biserie", color: c.ink2, size: 11).accessibilityHidden(true)
-                    }
-                    Text(exercise?.name ?? "Ejercicio no disponible")
-                        .font(.text(19, .medium))
-                        .foregroundStyle(c.ink)
-                        .lineLimit(1)
-                    ForEach(alternatives) { alternative in
-                        AlternativeLine(name: alternative.name)
-                    }
-                    Text(routineItemLine(item, letter: position.letter))
-                        .font(.text(15))
-                        .foregroundStyle(c.ink2)
-                        .lineLimit(position.letter == nil ? 1 : 2)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if let exercise { PlacementTag(placement: exercise.placement) }
-            }
-            .padding(.vertical, 16)
-            .frame(minHeight: 84)
-            .topRule(c.line)
-            .bottomRule(c.line, visible: last)
+            RoutinePlanRow(position: position, name: exercise?.name ?? "Ejercicio no disponible",
+                           line: routineItemLine(item, letter: position.letter),
+                           alternatives: alternatives.map(\.name), placement: exercise?.placement)
         }
     }
 }
@@ -327,12 +397,13 @@ private struct ItemRow: View {
 /// routine item.
 private struct AlternativeLine: View {
     let name: String
-    var size: CGFloat = 16
+    var size: CGFloat = 15
     @Environment(\.colors) private var c
 
     var body: some View {
-        (Text("o ").foregroundColor(c.ink3) + Text(name).foregroundColor(c.ink2))
+        Text("o \(name)")
             .font(.text(size))
+            .foregroundStyle(size < 15 ? c.ink3 : c.ink2)
             .lineLimit(1)
             .accessibilityLabel("Alternativa: \(name)")
     }
@@ -493,7 +564,8 @@ struct RoutineEditorScreen: View {
                     title: "¿Descartar cambios?",
                     message: "Lo que cambiaste en esta rutina no se guardará.",
                     confirmLabel: "Descartar",
-                    cancelLabel: "Seguir editando"
+                    cancelLabel: "Seguir editando",
+                    destructive: true
                 )
                 guard discard else { return }
             }
@@ -508,7 +580,8 @@ struct RoutineEditorScreen: View {
             let ok = await confirm(
                 title: "¿Eliminar \"\(routine.name)\"?",
                 message: "El historial de sesiones con esta rutina se conserva.",
-                confirmLabel: "Eliminar"
+                confirmLabel: "Eliminar",
+                destructive: true
             )
             guard ok else { return }
             repo.deleteRoutine(routine.id)
@@ -562,13 +635,14 @@ struct RoutineEditorScreen: View {
 
     private func exerciseName(_ id: String) -> String { repo.exercise(id)?.name ?? id }
 
-    private func fields(_ entry: Entry, letter: String? = nil, wideRest: String? = nil,
-                        pairName: String? = nil, onPair: (() -> Void)? = nil) -> some View {
+    private func fields(_ entry: Entry, letter: String? = nil, handleLabel: String? = nil,
+                        wideRest: String? = nil, pairName: String? = nil, onPair: (() -> Void)? = nil) -> some View {
         EditorFields(
             name: exerciseName(entry.item.exerciseId),
             item: entry.item,
             alternativeNames: entry.item.alternativeIds.map(exerciseName),
             letter: letter,
+            handleLabel: handleLabel,
             wideRest: wideRest,
             pairName: pairName,
             onChanged: { update(entry.id, $0) },
@@ -579,67 +653,84 @@ struct RoutineEditorScreen: View {
     }
 
     private func row(_ i: Int, _ block: Block) -> some View {
-        HStack(spacing: 4) {
-            let nameA = exerciseName(block.a.item.exerciseId)
+        let nameA = exerciseName(block.a.item.exerciseId)
+        return Group {
             if let b = block.b {
-                AppIcon(.dragHandle, color: c.ink2)
-                    .frame(width: 44, height: 64)
-                    .accessibilityElement()
-                    .accessibilityLabel("Mantén presionado y arrastra para reordenar la biserie: "
-                        + "\(nameA) y \(exerciseName(b.item.exerciseId))")
-                pairFields(block, b)
+                pairCard(block, b, handleLabel: "Mantén presionado y arrastra para reordenar la biserie: "
+                    + "\(nameA) y \(exerciseName(b.item.exerciseId))")
             } else {
-                AppIcon(.dragHandle, color: c.ink2)
-                    .frame(width: 44, height: 64)
-                    .accessibilityLabel("Mantén presionado y arrastra para reordenar: \(nameA)")
                 let next = pairable(i)
-                fields(block.a, pairName: next.map { exerciseName($0.item.exerciseId) },
+                fields(block.a, handleLabel: "Mantén presionado y arrastra para reordenar: \(nameA)",
+                       pairName: next.map { exerciseName($0.item.exerciseId) },
                        onPair: next == nil ? nil : { pair(block.id) })
+                    .padding(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                    .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
             }
         }
-        .padding(.leading, 12)
-        .padding(.trailing, kGutter)
-        .padding(.vertical, 14)
-        .background(c.bg)
-        .bottomRule(c.line)
+        .padding(EdgeInsets(top: 0, leading: kGutter, bottom: 16, trailing: kGutter))
     }
 
-    private func pairFields(_ block: Block, _ b: Entry) -> some View {
+    private func pairCard(_ block: Block, _ b: Entry, handleLabel: String) -> some View {
         let names = [block.a, b].map { exerciseName($0.item.exerciseId) }
-        return VStack(alignment: .leading, spacing: 12) {
-            AppLabel("Biserie", color: c.ink2)
-            // A rests on its own only in the sets B does not have.
-            fields(block.a, letter: "A",
-                   wideRest: block.a.item.sets > b.item.sets ? "Descanso de las series de más" : nil)
-            Rule()
-            fields(b, letter: "B", wideRest: "Descanso tras la ronda")
-            ForEach(pairNotes(block.a.item, b.item), id: \.self) { note in
-                Text(note)
-                    .font(.text(14))
-                    .foregroundStyle(c.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Pressable(action: { split(block.id) }, label: "Separar biserie: \(names[0]) y \(names[1])") {
-                HStack(spacing: 6) {
-                    AppIcon(.minus, size: 16, color: c.ink2)
-                    Text("Separar biserie")
-                        .font(.text(14, .semibold))
-                        .foregroundStyle(c.ink2)
+        let notes = pairNotes(block.a.item, b.item)
+        return VStack(alignment: .leading, spacing: 0) {
+            SectionTitle("Biserie").padding(.bottom, 8)
+            VStack(spacing: 0) {
+                HStack(alignment: .top, spacing: 8) {
+                    DragHandle(label: handleLabel)
+                    VStack(spacing: 0) {
+                        // A rests on its own only in the sets B does not have.
+                        pairEntry(block.a, letter: "A",
+                                  wideRest: block.a.item.sets > b.item.sets ? "Descanso series de más" : nil)
+                        pairEntry(b, letter: "B", wideRest: "Descanso tras la ronda")
+                    }
                 }
-                .frame(minHeight: 44)
+                .padding(EdgeInsets(top: 8, leading: 12, bottom: 4, trailing: 12))
+                RowDivider()
+                Pressable(action: { split(block.id) }, label: "Separar biserie: \(names[0]) y \(names[1])") {
+                    Text("Separar biserie")
+                        .font(.text(17, .semibold))
+                        .foregroundStyle(c.ink)
+                        .frame(maxWidth: .infinity, minHeight: 56)
+                }
+            }
+            .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
+            if !notes.isEmpty {
+                NoteBox(notes.joined(separator: "\n"),
+                        icon: placements(block.a.item, b.item) == nil ? nil : .sensor)
+                    .padding(.top, 16)
             }
         }
+    }
+
+    /// One exercise of a pair, with its badge and the line to the other.
+    private func pairEntry(_ entry: Entry, letter: String, wideRest: String?) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(spacing: 0) {
+                Rectangle().fill(letter == "B" ? c.control : .clear).frame(width: 2, height: 10)
+                LetterBadge(letter)
+                Rectangle().fill(letter == "A" ? c.control : .clear).frame(width: 2)
+                    .frame(maxHeight: .infinity)
+            }
+            .frame(width: 24)
+            .accessibilityHidden(true)
+            fields(entry, letter: letter, wideRest: wideRest)
+                .padding(.bottom, letter == "A" ? 12 : 0)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Where the sensor goes in A and in B, when both are known.
+    private func placements(_ a: RoutineItem, _ b: RoutineItem) -> (SensorPlacement, SensorPlacement)? {
+        guard let from = repo.exercise(a.exerciseId)?.placement,
+              let to = repo.exercise(b.exerciseId)?.placement else { return nil }
+        return (from, to)
     }
 
     /// Informative only: none of these stops the pair from being saved.
     private func pairNotes(_ a: RoutineItem, _ b: RoutineItem) -> [String] {
         var notes: [String] = []
-        let extra = abs(a.sets - b.sets)
-        if extra > 0 {
-            notes.append("\(a.sets > b.sets ? "A" : "B") tiene \(extra) \(plural(extra, "serie", "series")) más: "
-                + "\(plural(extra, "se hace sola", "se hacen solas")) al final.")
-        }
-        if let from = repo.exercise(a.exerciseId)?.placement, let to = repo.exercise(b.exerciseId)?.placement {
+        if let (from, to) = placements(a, b) {
             switch (from, to) {
             case (.arm, .arm), (.body, .body):
                 notes.append("El sensor se queda en el mismo lugar.")
@@ -650,6 +741,11 @@ struct RoutineEditorScreen: View {
                     + "a \(to.label.lowercased()).")
             }
         }
+        let extra = abs(a.sets - b.sets)
+        if extra > 0 {
+            notes.append("\(a.sets > b.sets ? "A" : "B") tiene \(extra) \(plural(extra, "serie", "series")) más: "
+                + "\(plural(extra, "se hace sola", "se hacen solas")) al final.")
+        }
         return notes
     }
 
@@ -657,30 +753,20 @@ struct RoutineEditorScreen: View {
         VStack(spacing: 0) {
             ModalHeader(title: routine == nil ? "Nueva rutina" : "Editar rutina", onCancel: leave,
                         actionLabel: "Guardar", onAction: saving ? nil : save)
-            VStack(alignment: .leading, spacing: 4) {
-                AppLabel("Nombre")
-                TextField("", text: $name, prompt: Text("Nombre de la rutina").foregroundStyle(c.ink3))
-                    .font(.text(26, .medium))
-                    .foregroundStyle(c.ink)
-                    .tint(c.ink)
-                    .textInputAutocapitalization(.sentences)
-                    .focused($nameFocused)
-                    .padding(.vertical, 10)
-                    .overlay(alignment: .bottom) {
-                        Rectangle()
-                            .fill(nameFocused ? c.ink : c.control)
-                            .frame(height: nameFocused ? 1.5 : 1)
-                    }
-                    .onChange(of: name) { _, _ in if didSetup { dirty = true } }
-            }
-            .padding(EdgeInsets(top: 12, leading: kGutter, bottom: 16, trailing: kGutter))
-            Rule()
             List {
+                AppTextField(label: "Nombre", hint: "Nombre de la rutina", text: $name, focus: $nameFocused)
+                    .padding(EdgeInsets(top: 12, leading: kGutter, bottom: 24, trailing: kGutter))
+                    .clearListRow()
+                    .moveDisabled(true)
+                if !blocks.isEmpty {
+                    SectionTitle("Ejercicios")
+                        .padding(EdgeInsets(top: 0, leading: kGutter, bottom: 8, trailing: kGutter))
+                        .clearListRow()
+                        .moveDisabled(true)
+                }
                 ForEach(Array(blocks.enumerated()), id: \.element.id) { i, block in
                     row(i, block)
-                        .listRowInsets(EdgeInsets())
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(c.bg)
+                        .clearListRow()
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             // A pair has no swipe: each exercise has its cross.
                             if block.b == nil {
@@ -689,22 +775,22 @@ struct RoutineEditorScreen: View {
                                 } label: {
                                     Text("Eliminar")
                                 }
-                                .tint(c.btnBg)
+                                // The system label is white in both themes.
+                                .tint(Color(hex: 0xB3261E))
                             }
                         }
                 }
                 .onMove { from, to in change { blocks.move(fromOffsets: from, toOffset: to) } }
 
-                VStack(spacing: 16) {
-                    SecondaryButton("Agregar ejercicio", icon: .plus, action: addExercises)
+                ListCard {
+                    ListRow("Agregar ejercicio", icon: .plus, action: addExercises)
                     if routine != nil {
-                        TextAction(label: "Eliminar rutina", action: delete)
+                        RowDivider(inset: 52)
+                        ListRow("Eliminar rutina", icon: .trash, titleColor: c.red, action: delete)
                     }
                 }
-                .padding(EdgeInsets(top: 24, leading: kGutter, bottom: 24, trailing: kGutter))
-                .listRowInsets(EdgeInsets())
-                .listRowSeparator(.hidden)
-                .listRowBackground(c.bg)
+                .padding(EdgeInsets(top: 0, leading: kGutter, bottom: 24, trailing: kGutter))
+                .clearListRow()
                 .moveDisabled(true)
             }
             .listStyle(.plain)
@@ -712,6 +798,7 @@ struct RoutineEditorScreen: View {
             .environment(\.defaultMinListRowHeight, 0)
             .scrollDismissesKeyboard(.immediately)
         }
+        .onChange(of: name) { _, _ in if didSetup { dirty = true } }
         .blocksBack(route, dirty)
         .onAppear {
             guard !didSetup else { return }
@@ -729,6 +816,8 @@ private struct EditorFields: View {
     let alternativeNames: [String]
     /// "A" or "B" in a pair.
     let letter: String?
+    /// With a label, the handle to reorder goes next to the name.
+    let handleLabel: String?
     /// In a pair the rest takes its own row under this title; nil hides it.
     let wideRest: String?
     /// The exercise `onPair` would pair this one with.
@@ -751,26 +840,22 @@ private struct EditorFields: View {
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                if let letter {
-                    Text(letter)
-                        .font(.number(21))
-                        .foregroundStyle(c.ink)
-                }
+                if let handleLabel { DragHandle(label: handleLabel) }
                 Text(name)
-                    .font(.text(17, .medium))
+                    .font(.text(17, .semibold))
                     .foregroundStyle(c.ink)
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 Pressable(action: onRemove, label: "Quitar \(name) de la rutina") {
-                    AppIcon(.close, size: 20, color: c.ink2)
-                        .frame(width: 44, height: 32)
+                    AppIcon(.close, size: 20, color: c.ink3)
+                        .frame(width: 44, height: 44)
                 }
-                .padding(.trailing, -12)
+                .padding(.trailing, -8)
             }
-            .frame(height: 24)
-            HStack(spacing: 8) {
+            .padding(.bottom, 4)
+            HStack(spacing: 6) {
                 Cell(label: "Series", value: "\(item.sets)") {
                     if let v = await askInt("Series", item.sets, min: 1, max: 20) {
                         var copy = item
@@ -794,13 +879,13 @@ private struct EditorFields: View {
                 }
                 if letter == nil { restCell("Descanso") }
             }
-            if let wideRest { restCell(wideRest) }
+            if let wideRest { restCell(wideRest, wide: true).padding(.top, 8) }
             alternatives
         }
     }
 
-    private func restCell(_ label: String) -> some View {
-        Cell(label: label, value: formatClock(item.restSeconds)) {
+    private func restCell(_ label: String, wide: Bool = false) -> some View {
+        Cell(label: label, value: formatClock(item.restSeconds), wide: wide) {
             if let v = await askRest(item.restSeconds) {
                 var copy = item
                 copy.restSeconds = v
@@ -817,66 +902,105 @@ extension EditorFields {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(zip(item.alternativeIds, alternativeNames)), id: \.0) { id, altName in
                 HStack(spacing: 8) {
-                    AlternativeLine(name: altName, size: 15)
+                    AlternativeLine(name: altName)
                     Spacer(minLength: 0)
                     Pressable(action: {
                         var copy = item
                         copy.alternativeIds.removeAll { $0 == id }
                         onChanged(copy)
                     }, label: "Quitar la alternativa \(altName)") {
-                        AppIcon(.close, size: 18, color: c.ink2)
-                            .frame(width: 44, height: 36)
+                        AppIcon(.close, size: 16, color: c.ink3)
+                            .frame(width: 44, height: 44)
                     }
-                    .padding(.trailing, -12)
-                }
-                .frame(height: 36)
-            }
-            if item.alternativeIds.count < RoutineItem.maxAlternatives {
-                Pressable(action: onAddAlternative, label: "Agregar una alternativa a \(name)") {
-                    HStack(spacing: 6) {
-                        AppIcon(.plus, size: 16, color: c.ink2)
-                        Text(item.alternativeIds.isEmpty ? "Agregar alternativa" : "Otra alternativa")
-                            .font(.text(14, .semibold))
-                            .foregroundStyle(c.ink2)
-                    }
-                    .frame(minHeight: 36)
+                    .padding(.trailing, -8)
                 }
             }
-            if let onPair {
-                Pressable(action: onPair, label: "Hacer biserie con el siguiente: \(pairName ?? "")") {
-                    HStack(spacing: 6) {
-                        AppIcon(.plus, size: 16, color: c.ink2)
-                        Text("Hacer biserie con el siguiente")
-                            .font(.text(14, .semibold))
-                            .foregroundStyle(c.ink2)
-                    }
-                    .frame(minHeight: 44)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    alternativeButton
+                    Spacer(minLength: 0)
+                    pairButton
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    alternativeButton
+                    pairButton
                 }
             }
+        }
+        .padding(.top, 4)
+    }
+
+    @ViewBuilder
+    private var alternativeButton: some View {
+        if item.alternativeIds.count < RoutineItem.maxAlternatives {
+            textButton(item.alternativeIds.isEmpty ? "Agregar alternativa" : "Otra alternativa",
+                       label: "Agregar una alternativa a \(name)", action: onAddAlternative)
+        }
+    }
+
+    @ViewBuilder
+    private var pairButton: some View {
+        if let onPair {
+            textButton("Biserie con el siguiente",
+                       label: "Hacer biserie con el siguiente: \(pairName ?? "")", action: onPair)
+        }
+    }
+
+    private func textButton(_ text: String, label: String, action: @escaping () -> Void) -> some View {
+        Pressable(action: action, label: label) {
+            Text(text)
+                .font(.text(15, .semibold))
+                .foregroundStyle(c.ink)
+                .lineLimit(1)
+                .frame(minHeight: 44)
         }
     }
 }
 
+private struct DragHandle: View {
+    let label: String
+    @Environment(\.colors) private var c
+
+    var body: some View {
+        AppIcon(.dragHandle, color: c.ink3)
+            .frame(width: 24, height: 44)
+            .accessibilityElement()
+            .accessibilityLabel(label)
+    }
+}
+
+/// A value of the plan, to tap and change. The wide one takes a whole row.
 private struct Cell: View {
     let label: String
     let value: String
+    var wide = false
     let onTap: () async -> Void
     @Environment(\.colors) private var c
 
     var body: some View {
         Pressable(action: { Task { await onTap() } }, label: "\(label): \(value). Cambiar") {
-            VStack(alignment: .leading, spacing: 2) {
-                AppLabel(label, color: c.ink2, size: 10).lineLimit(1)
-                Text(value)
-                    .font(.number(21))
-                    .foregroundStyle(c.ink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
+            Group {
+                if wide {
+                    HStack(spacing: 8) {
+                        Text(label).font(.text(13, .medium)).foregroundStyle(c.ink2)
+                        Spacer(minLength: 0)
+                        Text(value).font(.text(15, .semibold)).monospacedDigit().foregroundStyle(c.ink)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 44)
+                } else {
+                    VStack(spacing: 2) {
+                        Text(label).font(.text(12, .medium)).foregroundStyle(c.ink2)
+                        Text(value).font(.text(17, .semibold)).monospacedDigit().foregroundStyle(c.ink)
+                    }
+                    .padding(.horizontal, 4)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 56)
+                }
             }
-            .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 52)
-            .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .background(c.fill, in: RoundedRectangle(cornerRadius: kFieldRadius))
         }
     }
 }
@@ -921,9 +1045,6 @@ private struct ValueDialog<T>: View {
         AppDialog(title: title) {
             VStack(alignment: .leading, spacing: 0) {
                 TextField("", text: $text, prompt: Text(hint).foregroundStyle(c.ink3))
-                    .font(.number(40))
-                    .foregroundStyle(c.ink)
-                    .tint(c.ink)
                     .keyboardType(keyboard)
                     .focused($focused)
                     .onSubmit(submit)
@@ -932,22 +1053,26 @@ private struct ValueDialog<T>: View {
                         let filtered = value.filter { "0123456789.,:".contains($0) }
                         if filtered != value { text = filtered }
                     }
-                    .padding(.vertical, 8)
-                    .overlay(alignment: .bottom) {
-                        Rectangle()
-                            .fill(message != nil ? Color.red : (focused ? c.ink : c.control))
-                            .frame(height: focused ? 2 : 1)
+                    .modifier(FieldBox(focused: focused))
+                    .overlay {
+                        if message != nil {
+                            RoundedRectangle(cornerRadius: kFieldRadius).strokeBorder(c.red, lineWidth: 2)
+                        }
                     }
                 if let message {
-                    Text(message).font(.text(12)).foregroundStyle(Color.red).padding(.top, 6)
+                    HStack(spacing: 6) {
+                        AppIcon(.warning, size: 16, color: c.red)
+                        Text(message).font(.text(13)).foregroundStyle(c.red)
+                    }
+                    .padding(.top, 8)
                 }
                 if let footnote {
-                    Text(footnote).font(.text(14)).foregroundStyle(c.ink2).padding(.top, 8)
+                    Text(footnote).font(.text(13)).foregroundStyle(c.ink2).padding(.top, 8)
                 }
             }
         } actions: {
-            TextAction(label: "Cancelar") { finish(nil) }
-            TextAction(label: "Listo", colorKey: \.ink, weight: .semibold, action: submit)
+            SecondaryButton("Cancelar", height: 44) { finish(nil) }
+            PrimaryButton("Guardar", height: 44, action: submit)
         }
         .onAppear {
             text = initial

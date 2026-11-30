@@ -1,17 +1,17 @@
-// Building blocks shared by the screens. Sizes come from the style guide:
-// 24 side margin, 72 primary button, 56 text field, radius 6, 1 px lines.
+// Building blocks shared by the screens: 20 side margin, 56 buttons (44
+// compact), radius 16, 52 rows and fields, 44 minimum touch target.
 
 import SwiftUI
 
-/// Uppercase 12 px label ("PESO USADO").
+/// Small field or stat label ("Peso usado").
 struct AppLabel: View {
     let text: String
     var color: Color?
-    var size: CGFloat = 12
+    var size: CGFloat = 13
     var alignment: TextAlignment = .leading
     @Environment(\.colors) private var c
 
-    init(_ text: String, color: Color? = nil, size: CGFloat = 12, alignment: TextAlignment = .leading) {
+    init(_ text: String, color: Color? = nil, size: CGFloat = 13, alignment: TextAlignment = .leading) {
         self.text = text
         self.color = color
         self.size = size
@@ -19,21 +19,19 @@ struct AppLabel: View {
     }
 
     var body: some View {
-        Text(text.uppercased())
-            .font(.text(size, .semibold))
-            .tracking(size * 0.1)
-            .foregroundStyle(color ?? c.ink3)
+        Text(text)
+            .font(.text(size, .medium))
+            .foregroundStyle(color ?? c.ink2)
             .multilineTextAlignment(alignment)
     }
 }
 
-/// Tap target without ripple. The design has no shadows or ink effects; a
-/// slight opacity change acknowledges the press.
+/// Tap target without effects; a change of opacity acknowledges the press.
 struct PressableStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.6 : 1)
+            .opacity(configuration.isPressed ? 0.7 : 1)
             .animation(.linear(duration: 0.08), value: configuration.isPressed)
     }
 }
@@ -61,19 +59,22 @@ struct Pressable<Content: View>: View {
     }
 }
 
+/// Corner radius of a button by its height: 16, or 14 when compact.
+func buttonRadius(_ height: CGFloat) -> CGFloat { height >= 56 ? kRadius : 14 }
+
 struct PrimaryButton: View {
     let label: String
-    var height: CGFloat = 72
-    var fontSize: CGFloat = 22
+    var height: CGFloat = 56
+    var fontSize: CGFloat
     var busy = false
     let action: (() -> Void)?
     @Environment(\.colors) private var c
 
-    init(_ label: String, height: CGFloat = 72, fontSize: CGFloat = 22, busy: Bool = false,
+    init(_ label: String, height: CGFloat = 56, fontSize: CGFloat? = nil, busy: Bool = false,
          action: (() -> Void)?) {
         self.label = label
         self.height = height
-        self.fontSize = fontSize
+        self.fontSize = fontSize ?? (height < 56 ? 15 : 17)
         self.busy = busy
         self.action = action
     }
@@ -87,49 +88,88 @@ struct PrimaryButton: View {
                     Text(label)
                         .font(.text(fontSize, .semibold))
                         .foregroundStyle(c.btnInk)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .padding(.horizontal, 12)
                 }
             }
             .frame(maxWidth: .infinity)
             .frame(height: height)
-            .background(c.btnBg, in: RoundedRectangle(cornerRadius: kRadius))
+            .background(c.btnBg, in: RoundedRectangle(cornerRadius: buttonRadius(height)))
             .opacity(action == nil ? 0.4 : 1)
         }
+        .accessibilityLabel(busy ? "\(label), cargando" : label)
     }
 }
 
 struct SecondaryButton: View {
     let label: String
-    var height: CGFloat = 64
-    var fontSize: CGFloat = 18
+    var height: CGFloat = 56
+    var fontSize: CGFloat
     var icon: AppIconKind?
     let action: (() -> Void)?
     @Environment(\.colors) private var c
 
-    init(_ label: String, height: CGFloat = 64, fontSize: CGFloat = 18, icon: AppIconKind? = nil,
+    init(_ label: String, height: CGFloat = 56, fontSize: CGFloat? = nil, icon: AppIconKind? = nil,
          action: (() -> Void)?) {
         self.label = label
         self.height = height
-        self.fontSize = fontSize
+        self.fontSize = fontSize ?? (height < 56 ? 15 : 17)
         self.icon = icon
         self.action = action
     }
 
     var body: some View {
         Pressable(action: action) {
-            HStack(spacing: 12) {
-                if let icon { AppIcon(icon, color: c.ink) }
+            HStack(spacing: 8) {
+                if let icon { AppIcon(icon, size: 20, color: c.ink) }
                 Text(label)
                     .font(.text(fontSize, .semibold))
                     .foregroundStyle(c.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
+            .padding(.horizontal, 12)
             .frame(maxWidth: .infinity)
             .frame(height: height)
-            .overlay(RoundedRectangle(cornerRadius: kRadius).strokeBorder(c.control, lineWidth: 1))
+            .background(c.fill, in: RoundedRectangle(cornerRadius: buttonRadius(height)))
+            .opacity(action == nil ? 0.4 : 1)
         }
     }
 }
 
-/// 48 px outlined button for secondary actions in a row ("Editar").
+/// Red button: tinted, or `solid` to confirm something that cannot be undone.
+struct DestructiveButton: View {
+    let label: String
+    var height: CGFloat
+    var solid: Bool
+    let action: (() -> Void)?
+    @Environment(\.colors) private var c
+
+    init(_ label: String, height: CGFloat = 56, solid: Bool = false, action: (() -> Void)?) {
+        self.label = label
+        self.height = height
+        self.solid = solid
+        self.action = action
+    }
+
+    var body: some View {
+        Pressable(action: action) {
+            Text(label)
+                .font(.text(height < 56 ? 15 : 17, .semibold))
+                .foregroundStyle(solid ? c.redInk : c.red)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity)
+                .frame(height: height)
+                .background(solid ? c.red : c.redTint, in: RoundedRectangle(cornerRadius: buttonRadius(height)))
+                .opacity(action == nil ? 0.4 : 1)
+        }
+    }
+}
+
+/// 44 px compact button for secondary actions in a row ("Editar").
 struct SmallButton: View {
     let label: String
     let action: (() -> Void)?
@@ -143,11 +183,14 @@ struct SmallButton: View {
     var body: some View {
         Pressable(action: action) {
             Text(label)
-                .font(.text(16, .semibold))
+                .font(.text(15, .semibold))
                 .foregroundStyle(c.ink)
-                .padding(.horizontal, 20)
-                .frame(height: 48)
-                .overlay(RoundedRectangle(cornerRadius: kRadius).strokeBorder(c.control, lineWidth: 1))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .padding(.horizontal, 16)
+                .frame(height: 44)
+                .background(c.fill, in: RoundedRectangle(cornerRadius: 14))
+                .opacity(action == nil ? 0.4 : 1)
         }
     }
 }
@@ -157,14 +200,14 @@ struct TextAction: View {
     let label: String
     var color: Color?
     var colorKey: KeyPath<AppColors, Color>?
-    var weight: TextWeight = .regular
-    var size: CGFloat = 16
+    var weight: TextWeight = .semibold
+    var size: CGFloat = 15
     var underline = false
     let action: (() -> Void)?
     @Environment(\.colors) private var c
 
     init(label: String, color: Color? = nil, colorKey: KeyPath<AppColors, Color>? = nil,
-         weight: TextWeight = .regular, size: CGFloat = 16, underline: Bool = false,
+         weight: TextWeight = .semibold, size: CGFloat = 15, underline: Bool = false,
          action: (() -> Void)?) {
         self.label = label
         self.color = color
@@ -183,14 +226,21 @@ struct TextAction: View {
                 .underline(underline, color: ink)
                 .foregroundStyle(ink)
                 .frame(minWidth: 44, minHeight: 44)
+                .opacity(action == nil ? 0.4 : 1)
         }
     }
 }
 
-/// Field look shared by AppTextField, SearchField and the number dialogs.
+/// Field look shared by AppTextField and the number dialogs.
 struct FieldBox: ViewModifier {
     let focused: Bool
+    var error = false
     @Environment(\.colors) private var c
+
+    init(focused: Bool, error: Bool = false) {
+        self.focused = focused
+        self.error = error
+    }
 
     func body(content: Content) -> some View {
         content
@@ -198,11 +248,12 @@ struct FieldBox: ViewModifier {
             .foregroundStyle(c.ink)
             .tint(c.ink)
             .padding(.horizontal, 16)
-            .frame(height: 56)
-            .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
+            .frame(height: 52)
+            .background(c.surface, in: RoundedRectangle(cornerRadius: kFieldRadius))
             .overlay(
-                RoundedRectangle(cornerRadius: kRadius)
-                    .strokeBorder(focused ? c.ink : c.control, lineWidth: focused ? 1.5 : 1)
+                RoundedRectangle(cornerRadius: kFieldRadius)
+                    .strokeBorder(error ? c.red : (focused ? c.ink : c.control),
+                                  lineWidth: error || focused ? 2 : 1)
             )
     }
 }
@@ -231,15 +282,16 @@ struct AppTextField<Trailing: View>: View {
             .frame(minHeight: 16)
             Group {
                 if secure {
-                    SecureField("", text: $text, prompt: Text(hint).foregroundStyle(c.ink2))
+                    SecureField("", text: $text, prompt: Text(hint).foregroundStyle(c.ink3))
                 } else {
-                    TextField("", text: $text, prompt: Text(hint).foregroundStyle(c.ink2))
+                    TextField("", text: $text, prompt: Text(hint).foregroundStyle(c.ink3))
                 }
             }
             .focused(focus)
             .keyboardType(keyboard)
             .textContentType(contentType)
             .textInputAutocapitalization(capitalization)
+            .accessibilityLabel(label)
             .autocorrectionDisabled(secure || keyboard == .emailAddress)
             .submitLabel(submitLabel)
             .onSubmit(onSubmit)
@@ -259,48 +311,89 @@ extension AppTextField where Trailing == EmptyView {
     }
 }
 
-/// Search field with the surface fill used in the catalog.
+/// Search field used in the catalog and the pickers.
 struct SearchField: View {
     @Binding var text: String
-    var hint = "Buscar ejercicio"
+    var hint: String
     @FocusState private var focused: Bool
     @Environment(\.colors) private var c
 
+    init(text: Binding<String>, hint: String = "Buscar ejercicio") {
+        _text = text
+        self.hint = hint
+    }
+
     var body: some View {
-        TextField("", text: $text, prompt: Text(hint).foregroundStyle(c.ink2))
-            .focused($focused)
-            .submitLabel(.search)
-            .modifier(FieldBox(focused: focused))
+        HStack(spacing: 10) {
+            AppIcon(.search, size: 20, color: c.ink2)
+            TextField("", text: $text, prompt: Text(hint).foregroundStyle(c.ink3))
+                .font(.text(17))
+                .foregroundStyle(c.ink)
+                .tint(c.ink)
+                .focused($focused)
+                .submitLabel(.search)
+                .accessibilityLabel(hint)
+            if !text.isEmpty {
+                Pressable(action: { text = "" }, label: "Borrar la búsqueda") {
+                    AppIcon(.close, size: 18, color: c.ink3).frame(width: 44, height: 44)
+                }
+                .padding(.trailing, -12)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 44)
+        .background(c.fill, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(focused ? c.ink : .clear, lineWidth: 2))
+        .contentShape(Rectangle())
+        .onTapGesture { focused = true }
     }
 }
 
-/// Dot plus "SENSOR". Filled when connected, hollow when not. Tapping it
-/// while disconnected opens the connection screen.
+/// Sensor pill: "Sensor · 82 %", or "Conectar" with a hollow dot. Tapping it
+/// while disconnected opens the connection screen. `background` and `ink`
+/// restyle it on the lime counter.
 struct SensorBadge: View {
-    var interactive = true
+    var interactive: Bool
+    private let pillColor: Color?
+    var ink: Color?
     @Environment(SensorService.self) private var sensor
     @Environment(\.colors) private var c
+
+    init(interactive: Bool = true, background: Color? = nil, ink: Color? = nil) {
+        self.interactive = interactive
+        pillColor = background
+        self.ink = ink
+    }
 
     var body: some View {
         let connected = sensor.connected
         let battery = connected ? sensor.batteryLevel : nil
+        let low = (battery ?? 100) <= 15
         let badge = HStack(spacing: 8) {
             Circle()
-                .fill(connected ? c.dot : .clear)
+                .fill(connected ? c.lime : .clear)
                 .overlay(
-                    Circle().strokeBorder(connected ? (c.dotRing ?? c.dot) : c.ink2, lineWidth: 1.5)
+                    Circle().strokeBorder(connected ? (ink == nil ? c.dotRing ?? c.lime : c.lime) : (ink ?? c.ink2),
+                                          lineWidth: 1.5)
                 )
                 .frame(width: 10, height: 10)
-            AppLabel("Sensor", color: c.ink2)
+            Text(connected || !interactive ? "Sensor" : "Conectar")
+                .font(.text(13, .semibold))
+                .foregroundStyle(ink ?? c.ink)
             if let battery {
-                BatteryIndicator(level: battery)
+                BatteryIndicator(level: battery, color: ink)
             }
         }
+        .lineLimit(1)
+        .fixedSize()
+        .padding(.horizontal, 12)
+        .frame(height: 32)
+        .background(pillColor ?? (low ? c.amberTint : c.surface), in: Capsule())
+        .frame(height: 44)
         if interactive && !connected {
-            Pressable(action: { Router.shared.push(.connection(then: nil)) }) {
-                badge.frame(height: 44)
-            }
-            .accessibilityLabel("Sensor sin conectar")
+            Pressable(action: { Router.shared.push(.connection(then: nil)) }) { badge }
+                .accessibilityLabel("Sensor sin conectar")
+                .accessibilityHint("Abre la conexión del sensor")
         } else {
             badge
                 .accessibilityElement(children: .ignore)
@@ -311,37 +404,23 @@ struct SensorBadge: View {
     }
 }
 
-/// Battery outline filled to the level, plus "82 %". At 15 % or less it
-/// switches to ink and semibold so it stands out without a new color.
+/// "82 %". At 15 % or less it turns amber and semibold.
 struct BatteryIndicator: View {
     let level: Int
+    var color: Color?
     @Environment(\.colors) private var c
+
+    init(level: Int, color: Color? = nil) {
+        self.level = level
+        self.color = color
+    }
 
     var body: some View {
         let low = level <= 15
-        let ink = low ? c.ink : c.ink2
-        HStack(spacing: 4) {
-            HStack(spacing: 1) {
-                RoundedRectangle(cornerRadius: 2)
-                    .strokeBorder(ink, lineWidth: 1.25)
-                    .overlay(alignment: .leading) {
-                        GeometryReader { geo in
-                            RoundedRectangle(cornerRadius: 1)
-                                .fill(ink)
-                                .frame(width: max(1.5, (geo.size.width - 4) * CGFloat(level) / 100))
-                                .padding(2)
-                        }
-                    }
-                    .frame(width: 20, height: 10)
-                RoundedRectangle(cornerRadius: 0.5)
-                    .fill(ink)
-                    .frame(width: 1.5, height: 4)
-            }
-            Text("\(level) %")
-                .font(.text(12, low ? .semibold : .medium))
-                .monospacedDigit()
-                .foregroundStyle(ink)
-        }
+        Text("\(level) %")
+            .font(.text(13, low ? .semibold : .medium))
+            .monospacedDigit()
+            .foregroundStyle(color ?? (low ? c.amber : c.ink2))
     }
 }
 
@@ -359,34 +438,55 @@ struct IconTapTarget: View {
     }
 }
 
-/// Back chevron on the left, sensor badge (and optional extras) on the right.
-struct BackHeader<Actions: View>: View {
+/// Round back button on the left; on the right, optional extras, the sensor
+/// pill and an optional action after it.
+struct BackHeader<Actions: View, Trailing: View>: View {
     var onBack: (() -> Void)?
-    @ViewBuilder var actions: Actions
+    let actions: Actions
+    let trailing: Trailing
+    @Environment(\.colors) private var c
+
+    init(onBack: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions, @ViewBuilder trailing: () -> Trailing) {
+        self.onBack = onBack
+        self.actions = actions()
+        self.trailing = trailing()
+    }
 
     var body: some View {
-        HStack(spacing: 0) {
-            IconTapTarget(icon: .back, label: "Volver") {
+        HStack(spacing: 8) {
+            RoundButton(.back, label: "Volver", background: c.surface) {
                 if let onBack { onBack() } else { Router.shared.pop() }
             }
             Spacer(minLength: 0)
             actions
             SensorBadge()
+            trailing
         }
-        .padding(.leading, 12)
-        .padding(.trailing, kGutter)
-        .frame(height: 56)
+        .padding(.horizontal, kGutter)
+        .frame(height: 44)
+    }
+}
+
+extension BackHeader where Actions == EmptyView, Trailing == EmptyView {
+    init(onBack: (() -> Void)? = nil) {
+        self.init(onBack: onBack, actions: { EmptyView() }, trailing: { EmptyView() })
+    }
+}
+
+extension BackHeader where Trailing == EmptyView {
+    init(onBack: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions) {
+        self.init(onBack: onBack, actions: actions, trailing: { EmptyView() })
     }
 }
 
 extension BackHeader where Actions == EmptyView {
-    init(onBack: (() -> Void)? = nil) {
-        self.onBack = onBack
-        actions = EmptyView()
+    @_disfavoredOverload
+    init(onBack: (() -> Void)? = nil, @ViewBuilder trailing: () -> Trailing) {
+        self.init(onBack: onBack, actions: { EmptyView() }, trailing: trailing)
     }
 }
 
-/// "Cancelar · Título · Guardar".
+/// "Cancelar · Título · Guardar", with the title centered.
 struct ModalHeader: View {
     let title: String
     var onCancel: (() -> Void)?
@@ -395,30 +495,36 @@ struct ModalHeader: View {
     @Environment(\.colors) private var c
 
     var body: some View {
-        HStack(spacing: 0) {
-            TextAction(label: "Cancelar") {
+        HStack(spacing: 8) {
+            TextAction(label: "Cancelar", color: c.ink, weight: .regular, size: 17) {
                 if let onCancel { onCancel() } else { Router.shared.pop() }
             }
-            // Without an action the title sits after "Cancelar"; with one it
-            // is centered between both.
-            if actionLabel == nil { Spacer().frame(width: 56) }
+            .fixedSize()
+            .frame(minWidth: 80, alignment: .leading)
             Text(title)
                 .font(.text(17, .semibold))
                 .foregroundStyle(c.ink)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: actionLabel == nil ? .leading : .center)
-            if let actionLabel {
-                TextAction(label: actionLabel, color: onAction == nil ? c.ink3 : c.mark, weight: .semibold,
-                           action: onAction)
+                .frame(maxWidth: .infinity)
+                .accessibilityAddTraits(.isHeader)
+            Group {
+                if let actionLabel {
+                    TextAction(label: actionLabel, color: c.ink, weight: .semibold, size: 17, action: onAction)
+                        .fixedSize()
+                } else {
+                    Color.clear.frame(width: 1, height: 1)
+                }
             }
+            .frame(minWidth: 80, alignment: .trailing)
         }
         .padding(.horizontal, kGutter)
-        .frame(height: 56)
+        .frame(height: 52)
     }
 }
 
-/// Outlined chip with an icon ("Press de banca" in Recientes).
+/// Outlined chip with an icon.
 struct OutlineChip: View {
     let label: String
     var icon: AppIconKind?
@@ -428,12 +534,13 @@ struct OutlineChip: View {
     var body: some View {
         Pressable(action: action) {
             HStack(spacing: 8) {
-                if let icon { AppIcon(icon, size: 22, color: c.ink) }
-                Text(label).font(.text(15)).foregroundStyle(c.ink).lineLimit(1)
+                if let icon { AppIcon(icon, size: 20, color: c.ink) }
+                Text(label).font(.text(15, .medium)).foregroundStyle(c.ink).lineLimit(1)
             }
-            .padding(.horizontal, 12)
-            .frame(height: 48)
-            .overlay(RoundedRectangle(cornerRadius: kRadius).strokeBorder(c.control, lineWidth: 1))
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .overlay(Capsule().strokeBorder(c.control, lineWidth: 1))
+            .frame(height: 44)
         }
     }
 }
@@ -448,33 +555,36 @@ struct FillChip: View {
     @Environment(\.colors) private var c
 
     var body: some View {
-        let fg = selected ? c.bg : c.ink
+        let fg = selected ? c.btnInk : c.ink
         Pressable(action: action) {
             HStack(spacing: 8) {
                 if let icon { AppIcon(icon, size: 18, color: fg) }
-                Text(label).font(.text(fontSize)).foregroundStyle(fg).lineLimit(1)
+                Text(label).font(.text(fontSize, .medium)).foregroundStyle(fg).lineLimit(1)
             }
             .padding(.horizontal, 14)
+            .frame(height: 36)
+            .background(selected ? c.btnBg : c.fill, in: Capsule())
             .frame(height: 44)
-            .background(selected ? c.ink : c.surface, in: RoundedRectangle(cornerRadius: kRadius))
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
-/// Tabs across the full width, as text over a line: the chosen one in ink
-/// with a 2 px rule under it.
+/// Segmented control. `spoken` replaces the label for screen readers.
 struct TabSwitch<Tab: Hashable>: View {
     let tabs: [Tab]
     let selected: Tab
     let label: (Tab) -> String
+    let spoken: (Tab) -> String
     let onSelect: (Tab) -> Void
     @Environment(\.colors) private var c
 
-    init(tabs: [Tab], selected: Tab, label: KeyPath<Tab, String>, onSelect: @escaping (Tab) -> Void) {
+    init(tabs: [Tab], selected: Tab, label: KeyPath<Tab, String>, spoken: ((Tab) -> String)? = nil,
+         onSelect: @escaping (Tab) -> Void) {
         self.tabs = tabs
         self.selected = selected
         self.label = { $0[keyPath: label] }
+        self.spoken = spoken ?? { $0[keyPath: label] }
         self.onSelect = onSelect
     }
 
@@ -482,21 +592,23 @@ struct TabSwitch<Tab: Hashable>: View {
         HStack(spacing: 0) {
             ForEach(tabs, id: \.self) { tab in
                 let on = tab == selected
-                Pressable(action: { if !on { tick(); onSelect(tab) } }, label: label(tab)) {
-                    Text(label(tab).uppercased())
-                        .font(.text(14, .semibold))
-                        .tracking(14 * 0.08)
-                        .foregroundStyle(on ? c.ink : c.ink3)
+                Pressable(action: { if !on { tick(); onSelect(tab) } }, label: spoken(tab)) {
+                    Text(label(tab))
+                        .font(.text(15, on ? .semibold : .medium))
+                        .foregroundStyle(on ? c.ink : c.ink2)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .padding(.horizontal, 6)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 48)
-                        .overlay(alignment: .bottom) {
-                            if on { Rectangle().fill(c.ink).frame(height: 2) }
-                        }
+                        .frame(height: 38)
+                        .background(on ? c.segment : .clear, in: RoundedRectangle(cornerRadius: 11))
+                        .frame(height: 44)
                 }
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .overlay(alignment: .bottom) { Rectangle().fill(c.line).frame(height: 1) }
+        .padding(.horizontal, 3)
+        .background(c.fill, in: RoundedRectangle(cornerRadius: 14))
     }
 }
 
@@ -519,17 +631,17 @@ struct AppCheckbox: View {
     @Environment(\.colors) private var c
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 4)
+        Circle()
             .fill(checked ? c.btnBg : .clear)
-            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(checked ? c.btnBg : c.control, lineWidth: 1.5))
+            .overlay(Circle().strokeBorder(checked ? c.btnBg : c.control, lineWidth: 1.5))
             .overlay {
-                if checked { AppIcon(.check, size: 20, color: c.btnInk, strokeWidth: 2) }
+                if checked { AppIcon(.check, size: 16, color: c.btnInk, strokeWidth: 3) }
             }
-            .frame(width: 28, height: 28)
+            .frame(width: 24, height: 24)
     }
 }
 
-/// Theme switch as drawn in Ajustes: 68 × 40 track, 28 px knob.
+/// 51 × 31 switch in a 44 touch target.
 struct AppSwitch: View {
     let value: Bool
     var label: String?
@@ -539,19 +651,19 @@ struct AppSwitch: View {
     var body: some View {
         Pressable(action: { onChanged(!value) }) {
             ZStack(alignment: value ? .trailing : .leading) {
-                Capsule()
-                    .fill(value ? c.btnBg : c.surface)
-                    .overlay(Capsule().strokeBorder(value ? c.btnBg : c.control, lineWidth: 1.5))
+                Capsule().fill(value ? c.btnBg : c.control)
                 Circle()
-                    .fill(value ? c.btnInk : c.control)
-                    .frame(width: 28, height: 28)
-                    .padding(4.5 + 1.5)
+                    .fill(value ? c.btnInk : (c.isDark ? c.ink : c.btnInk))
+                    .frame(width: 27, height: 27)
+                    .padding(2)
             }
-            .frame(width: 68, height: 40)
+            .frame(width: 51, height: 31)
+            .frame(height: 44)
             .animation(.easeOut(duration: 0.16), value: value)
         }
         .accessibilityLabel(label ?? "")
         .accessibilityValue(value ? "Activado" : "Desactivado")
+        .accessibilityAddTraits(.isToggle)
     }
 }
 
@@ -565,9 +677,9 @@ struct NumberWithUnit: View {
     @Environment(\.colors) private var c
 
     var body: some View {
-        var text = Text(value).font(.number(size)).foregroundColor(color ?? c.ink)
+        var text = Text(value).font(size >= 32 ? .number(size) : .text(size, .semibold).monospacedDigit()).foregroundColor(color ?? c.ink)
         if let unit {
-            text = text + Text(" \(unit)").font(.text(unitSize)).foregroundColor(c.ink2)
+            text = text + Text(" \(unit)").font(.text(unitSize, .medium)).foregroundColor(c.ink2)
         }
         return text.lineLimit(1)
     }
@@ -590,7 +702,10 @@ struct WeightStepper: View {
     private static let maxKg = 500.0
 
     var body: some View {
-        let box: CGFloat = large ? 72 : (compact ? 44 : 56)
+        let box: CGFloat = large ? 72 : 44
+        // Both lines keep 44 targets: they reach past the row's height, not
+        // past each other.
+        let overflow: CGFloat = large ? 0 : (compact ? 20 : 16)
         HStack(spacing: 0) {
             stepButton(.minus, "Bajar peso", box: box, action: valueKg.map { v in
                 { onChanged(stepped(v, by: -unit.step)) }
@@ -603,30 +718,32 @@ struct WeightStepper: View {
                     Group {
                         if let value = valueKg {
                             NumberWithUnit(value: unit.format(kg: value), unit: unit.rawValue,
-                                           size: large ? 80 : (compact ? 24 : 34),
-                                           unitSize: large ? 20 : (compact ? 13 : 15))
+                                           size: large ? 72 : 17, unitSize: large ? 20 : 15)
                         } else {
-                            Text("Corporal").font(.number(large ? 48 : (compact ? 20 : 28))).foregroundStyle(c.ink)
+                            Text("Corporal").font(.text(large ? 34 : 17, .semibold)).foregroundStyle(c.ink)
                         }
                     }
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)
-                    .underline(color: c.control)
+                    .padding(.bottom, large ? 0 : 2)
+                    .frame(maxWidth: large ? nil : .infinity, minHeight: 44, alignment: large ? .center : .bottom)
                 }
+                .padding(.top, -overflow)
                 // The same weight in the other unit; tap to type in that one.
                 Pressable(action: { tick(); unit = unit.other },
                           label: "Cambiar a \(unit.other == .kg ? "kilos" : "libras")") {
                     Text(valueKg.map { "\(unit.other.format(kg: $0)) \(unit.other.rawValue)" }
                          ?? "en \(unit.rawValue) · \(unit.other.rawValue)")
-                        .font(.text(large ? 15 : (compact ? 11 : 12), .semibold))
+                        .font(.text(large ? 15 : (compact ? 12 : 13), .medium))
                         .foregroundStyle(c.ink2)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .padding(.horizontal, 6)
-                        .frame(minHeight: compact ? 14 : 18)
+                        .frame(maxWidth: large ? nil : .infinity, minHeight: 44, alignment: large ? .center : .top)
                 }
+                .padding(.bottom, -overflow)
             }
-            .frame(width: large ? nil : (compact ? 84 : 108), height: large ? nil : box)
+            .frame(width: large ? nil : (compact ? 84 : 108))
             if large { Spacer(minLength: 0) }
             stepButton(.plus, "Subir peso", box: box, action: plusAction)
         }
@@ -656,9 +773,9 @@ struct WeightStepper: View {
     private func stepButton(_ icon: AppIconKind, _ label: String, box: CGFloat,
                             action: (() -> Void)?) -> some View {
         Pressable(action: action, label: label) {
-            AppIcon(icon, size: large ? 28 : (compact ? 20 : 24), color: c.ink)
+            AppIcon(icon, size: large ? 28 : 20, color: c.ink)
                 .frame(width: box, height: box)
-                .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
+                .background(c.fill, in: Circle())
                 .opacity(action == nil ? 0.4 : 1)
         }
     }
@@ -677,18 +794,22 @@ struct CountStepper: View {
     @Environment(\.colors) private var c
 
     var body: some View {
-        HStack(spacing: 0) {
+        let row = HStack(spacing: 0) {
             button(.minus, "Quitar una de \(label)", value > min ? { onChanged(value - 1) } : nil)
             Pressable(action: typeValue, label: "Escribir \(label)") {
                 Text("\(value)")
-                    .font(.number(compact ? 28 : 40))
+                    .font(compact ? .text(17, .semibold).monospacedDigit() : .number(44))
                     .foregroundStyle(c.ink)
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)
-                    .underline(color: c.control)
-                    .frame(width: compact ? 52 : 72, height: compact ? 44 : 56)
+                    .frame(width: compact ? 48 : 72, height: compact ? 44 : 56)
             }
             button(.plus, "Sumar una de \(label)", value < max ? { onChanged(value + 1) } : nil)
+        }
+        if compact {
+            row.background(c.fill, in: RoundedRectangle(cornerRadius: 14))
+        } else {
+            row
         }
     }
 
@@ -705,7 +826,7 @@ struct CountStepper: View {
         Pressable(action: action, label: semantic) {
             AppIcon(icon, size: compact ? 20 : 24, color: c.ink)
                 .frame(width: compact ? 44 : 56, height: compact ? 44 : 56)
-                .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
+                .background(compact ? .clear : c.fill, in: Circle())
                 .opacity(action == nil ? 0.4 : 1)
         }
     }
@@ -725,48 +846,48 @@ struct StatCell<Value: View>: View {
             value
             if let footnote {
                 Text(footnote)
-                    .font(.text(14, footnoteColor != nil ? .semibold : .regular))
-                    .foregroundStyle(footnoteColor ?? c.ink3)
+                    .font(.text(13, footnoteColor != nil ? .semibold : .regular))
+                    .foregroundStyle(footnoteColor ?? c.ink2)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-/// Two stats side by side with a vertical rule between, framed by lines.
+/// Two stats side by side, each on its own tile.
 struct StatPair<Left: View, Right: View>: View {
     @ViewBuilder let left: Left
     @ViewBuilder let right: Right
     @Environment(\.colors) private var c
 
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            left
-                .padding(EdgeInsets(top: 20, leading: 0, bottom: 20, trailing: 16))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            Rectangle().fill(c.line).frame(width: 1)
-            right
-                .padding(EdgeInsets(top: 20, leading: 20, bottom: 20, trailing: 0))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        HStack(alignment: .top, spacing: 12) {
+            tile(left)
+            tile(right)
         }
         .fixedSize(horizontal: false, vertical: true)
-        .overlay(alignment: .top) { Rectangle().fill(c.line).frame(height: 1) }
-        .overlay(alignment: .bottom) { Rectangle().fill(c.line).frame(height: 1) }
+    }
+
+    private func tile(_ content: some View) -> some View {
+        content
+            .padding(16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
     }
 }
 
 /// Thin progress track (calibration, rest timer).
 struct ProgressTrack: View {
     let value: Double
-    var height: CGFloat = 4
+    var height: CGFloat = 6
     var fill: Color?
     @Environment(\.colors) private var c
 
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Rectangle().fill(c.track)
-                Rectangle()
+                Capsule().fill(c.fill)
+                Capsule()
                     .fill(fill ?? c.ink)
                     .frame(width: geo.size.width * min(1, max(0, value)))
             }
@@ -775,12 +896,12 @@ struct ProgressTrack: View {
     }
 }
 
-/// A horizontal 1 px rule.
+/// A hairline.
 struct Rule: View {
     @Environment(\.colors) private var c
 
     var body: some View {
-        Rectangle().fill(c.line).frame(height: 1)
+        Rectangle().fill(c.line).frame(height: 0.5)
     }
 }
 
@@ -788,13 +909,13 @@ struct Rule: View {
 extension View {
     func bottomRule(_ color: Color, visible: Bool = true) -> some View {
         overlay(alignment: .bottom) {
-            if visible { Rectangle().fill(color).frame(height: 1) }
+            if visible { Rectangle().fill(color).frame(height: 0.5) }
         }
     }
 
     func topRule(_ color: Color, visible: Bool = true) -> some View {
         overlay(alignment: .top) {
-            if visible { Rectangle().fill(color).frame(height: 1) }
+            if visible { Rectangle().fill(color).frame(height: 0.5) }
         }
     }
 
@@ -850,5 +971,355 @@ struct FlowLayout: Layout {
             x += size.width + spacing
             rowHeight = max(rowHeight, size.height)
         }
+    }
+}
+
+// MARK: - Titles, cards and lists
+
+/// Never proposes or takes more than `height`, but hugs shorter content.
+struct HeightCap: Layout {
+    let height: CGFloat
+
+    private func capped(_ proposal: ProposedViewSize) -> ProposedViewSize {
+        ProposedViewSize(width: proposal.width, height: min(proposal.height ?? height, height))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(capped(proposal)) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+/// The main action of a screen with scroll, always in view at the bottom.
+struct BottomAction<Content: View>: View {
+    @ViewBuilder let content: Content
+    @Environment(\.colors) private var c
+
+    var body: some View {
+        content
+            .padding(EdgeInsets(top: 12, leading: kGutter, bottom: 12, trailing: kGutter))
+            .background(c.bg.opacity(0.94).ignoresSafeArea(edges: .bottom))
+    }
+}
+
+/// Bold title; it drops to 28 (or wraps) when it does not fit on one line. No
+/// horizontal padding.
+struct ScreenTitle: View {
+    let title: String
+    let subtitle: String?
+    let size: CGFloat
+    @Environment(\.colors) private var c
+
+    init(_ title: String, subtitle: String? = nil, size: CGFloat = 34) {
+        self.title = title
+        self.subtitle = subtitle
+        self.size = size
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                Text(title).font(.text(size, .bold)).tracking(-0.4).lineLimit(1)
+                Text(title).font(.text(min(size, 28), .bold)).tracking(-0.3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(c.ink)
+            .accessibilityAddTraits(.isHeader)
+            if let subtitle {
+                Text(subtitle)
+                    .font(.text(15))
+                    .foregroundStyle(c.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Title of a group, aligned with the text inside the cards.
+struct SectionTitle: View {
+    let text: String
+    @Environment(\.colors) private var c
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(.text(15, .semibold))
+            .foregroundStyle(c.ink2)
+            .padding(.leading, 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// Title of a bottom sheet.
+struct SheetTitle: View {
+    let title: String
+    let subtitle: String?
+    @Environment(\.colors) private var c
+
+    init(_ title: String, subtitle: String? = nil) {
+        self.title = title
+        self.subtitle = subtitle
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.text(22, .semibold))
+                .tracking(-0.2)
+                .foregroundStyle(c.ink)
+                .accessibilityAddTraits(.isHeader)
+            if let subtitle {
+                Text(subtitle).font(.text(13)).foregroundStyle(c.ink2)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+extension View {
+    /// Padding on a surface with the card radius.
+    func card(_ padding: CGFloat = 16) -> some View {
+        modifier(CardModifier(padding: padding))
+    }
+}
+
+private struct CardModifier: ViewModifier {
+    let padding: CGFloat
+    @Environment(\.colors) private var c
+
+    func body(content: Content) -> some View {
+        content
+            .padding(padding)
+            .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
+    }
+}
+
+/// Inset list: rows stacked on one surface.
+struct ListCard<Content: View>: View {
+    let content: Content
+    @Environment(\.colors) private var c
+
+    init(@ViewBuilder content: () -> Content) { self.content = content() }
+
+    var body: some View {
+        VStack(spacing: 0) { content }
+            .frame(maxWidth: .infinity)
+            .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
+            .clipShape(RoundedRectangle(cornerRadius: kRadius))
+    }
+}
+
+/// Row of a `ListCard`. Without an action it is plain content, not a button.
+struct ListRow<Trailing: View>: View {
+    let title: String
+    let subtitle: String?
+    let icon: AppIconKind?
+    let semibold: Bool
+    let chevron: Bool
+    let titleColor: Color?
+    let action: (() -> Void)?
+    let trailing: Trailing
+    @Environment(\.colors) private var c
+
+    init(_ title: String, subtitle: String? = nil, icon: AppIconKind? = nil, semibold: Bool = false,
+         chevron: Bool = false, titleColor: Color? = nil, action: (() -> Void)? = nil,
+         @ViewBuilder trailing: () -> Trailing) {
+        self.title = title
+        self.subtitle = subtitle
+        self.icon = icon
+        self.semibold = semibold
+        self.chevron = chevron
+        self.titleColor = titleColor
+        self.action = action
+        self.trailing = trailing()
+    }
+
+    var body: some View {
+        if let action {
+            Pressable(action: action) { row }
+        } else {
+            row
+        }
+    }
+
+    private var row: some View {
+        HStack(spacing: 12) {
+            if let icon { AppIcon(icon, color: titleColor ?? c.ink) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.text(17, semibold ? .semibold : .regular))
+                    .foregroundStyle(titleColor ?? c.ink)
+                if let subtitle {
+                    Text(subtitle).font(.text(13)).foregroundStyle(c.ink2)
+                }
+            }
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            trailing
+            if chevron { AppIcon(.forward, size: 16, color: c.ink3, strokeWidth: 3) }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .frame(minHeight: subtitle == nil ? 52 : 68)
+    }
+}
+
+extension ListRow where Trailing == EmptyView {
+    init(_ title: String, subtitle: String? = nil, icon: AppIconKind? = nil, semibold: Bool = false,
+         chevron: Bool = false, titleColor: Color? = nil, action: (() -> Void)? = nil) {
+        self.init(title, subtitle: subtitle, icon: icon, semibold: semibold, chevron: chevron,
+                  titleColor: titleColor, action: action, trailing: { EmptyView() })
+    }
+}
+
+/// Hairline between rows; inset 52 when the rows have an icon.
+struct RowDivider: View {
+    var inset: CGFloat
+    @Environment(\.colors) private var c
+
+    init(inset: CGFloat = 16) { self.inset = inset }
+
+    var body: some View {
+        Rectangle().fill(c.line).frame(height: 0.5).padding(.leading, inset)
+    }
+}
+
+/// 44 circle with a 20 icon.
+struct RoundButton: View {
+    let icon: AppIconKind
+    let label: String
+    let color: Color?
+    private let discColor: Color?
+    let action: (() -> Void)?
+    @Environment(\.colors) private var c
+
+    init(_ icon: AppIconKind, label: String, color: Color? = nil, background: Color? = nil,
+         action: (() -> Void)?) {
+        self.icon = icon
+        self.label = label
+        self.color = color
+        discColor = background
+        self.action = action
+    }
+
+    var body: some View {
+        Pressable(action: action, label: label) {
+            AppIcon(icon, size: 20, color: color ?? c.ink)
+                .frame(width: 44, height: 44)
+                .background(discColor ?? c.fill, in: Circle())
+                .opacity(action == nil ? 0.4 : 1)
+        }
+    }
+}
+
+/// Short notice inside a screen.
+struct NoteBox: View {
+    enum Kind { case neutral, sensor, warning, error }
+
+    let text: String
+    let kind: Kind
+    let icon: AppIconKind?
+    @Environment(\.colors) private var c
+
+    init(_ text: String, kind: Kind = .neutral, icon: AppIconKind? = nil) {
+        self.text = text
+        self.kind = kind
+        self.icon = icon
+    }
+
+    var body: some View {
+        let fg = foreground
+        HStack(alignment: .top, spacing: 12) {
+            if let icon { AppIcon(icon, size: 20, color: fg) }
+            Text(text)
+                .font(.text(13, kind == .neutral ? .regular : .medium))
+                .foregroundStyle(fg)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 2)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(tint, in: RoundedRectangle(cornerRadius: kRadius))
+    }
+
+    private var foreground: Color {
+        switch kind {
+        case .neutral: c.ink2
+        case .sensor: c.sensor
+        case .warning: c.amber
+        case .error: c.red
+        }
+    }
+
+    private var tint: Color {
+        switch kind {
+        case .neutral: c.fill
+        case .sensor: c.sensorTint
+        case .warning: c.amberTint
+        case .error: c.redTint
+        }
+    }
+}
+
+/// Letter of an exercise in a biserie: A filled, the others outlined.
+struct LetterBadge: View {
+    let letter: String
+    @Environment(\.colors) private var c
+
+    init(_ letter: String) { self.letter = letter }
+
+    var body: some View {
+        let filled = letter == "A"
+        Text(letter)
+            .font(.text(13, .bold))
+            .foregroundStyle(filled ? c.bg : c.ink)
+            .frame(width: 24, height: 24)
+            .background(filled ? c.ink : c.surface, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(c.ink, lineWidth: 1.5))
+            .accessibilityLabel("Ejercicio \(letter)")
+    }
+}
+
+/// Stat on a surface tile.
+struct StatTile: View {
+    let label: String
+    let value: String
+    let unit: String?
+    let footnote: String?
+    let footnoteColor: Color?
+    @Environment(\.colors) private var c
+
+    init(label: String, value: String, unit: String? = nil, footnote: String? = nil, footnoteColor: Color? = nil) {
+        self.label = label
+        self.value = value
+        self.unit = unit
+        self.footnote = footnote
+        self.footnoteColor = footnoteColor
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            AppLabel(label)
+            NumberWithUnit(value: value, unit: unit, size: 32)
+                .minimumScaleFactor(0.6)
+            if let footnote {
+                Text(footnote)
+                    .font(.text(13, footnoteColor != nil ? .semibold : .regular))
+                    .foregroundStyle(footnoteColor ?? c.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
+        .card()
+        .accessibilityElement(children: .combine)
     }
 }

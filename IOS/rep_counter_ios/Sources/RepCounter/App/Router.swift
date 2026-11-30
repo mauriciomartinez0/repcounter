@@ -63,6 +63,8 @@ final class Router {
     /// Selected tab of the home screen: Rutinas · Ejercicios · Historial ·
     /// Progreso.
     var homeTab = 0
+    /// The lime counter is on screen: the status bar must be dark on it.
+    var limeScreen = false
 
     /// Routes that cannot be left with the back swipe right now (a workout in
     /// progress, unsaved edits).

@@ -1,36 +1,94 @@
 import SwiftUI
 
+/// A session inside a ListCard.
 struct SessionRow: View {
     let session: WorkoutSession
     @Environment(\.colors) private var c
 
     var body: some View {
         Pressable(action: { Router.shared.push(.summary(session, justFinished: false)) },
-                  label: "\(session.title), \(formatDay(session.startedAt)). Abrir para ver y editar.") {
-            HStack {
+                  label: "\(session.title), \(formatDay(session.startedAt)), "
+                      + "\(wholeMinutes(session.duration)) minutos, \(formatNumber(session.volumeKg)) kg. "
+                      + "Abrir para ver y editar.") {
+            HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(session.title)
-                        .font(.text(19, .medium))
+                        .font(.text(17, .semibold))
                         .foregroundStyle(c.ink)
                         .lineLimit(1)
                     Text("\(formatDay(session.startedAt)) · \(wholeMinutes(session.duration)) min")
-                        .font(.text(14))
+                        .font(.text(13))
                         .foregroundStyle(c.ink2)
+                        .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                NumberWithUnit(value: formatNumber(session.volumeKg), unit: "kg", size: 28, unitSize: 13)
-                AppIcon(.forward, size: 20, color: c.ink3)
+                Text("\(formatNumber(session.volumeKg)) kg")
+                    .font(.text(17))
+                    .monospacedDigit()
+                    .foregroundStyle(c.ink2)
+                    .lineLimit(1)
+                    .fixedSize()
+                AppIcon(.forward, size: 16, color: c.ink3, strokeWidth: 3)
             }
+            .padding(.horizontal, 16)
             .frame(height: 72)
-            .bottomRule(c.line)
         }
+    }
+}
+
+/// Sessions in one card, with a divider between rows.
+private struct SessionCard: View {
+    let sessions: [WorkoutSession]
+
+    var body: some View {
+        ListCard {
+            ForEach(Array(sessions.enumerated()), id: \.element.id) { i, session in
+                if i > 0 { RowDivider() }
+                SessionRow(session: session)
+            }
+        }
+    }
+}
+
+/// Sessions under one title: "Esta semana", then one group per month.
+private struct SessionGroup: Identifiable {
+    let title: String
+    var sessions: [WorkoutSession]
+    var id: String { "\(title) \(sessions[0].id)" }
+
+    private static let months = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio",
+                                 "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"]
+
+    /// Keeps the order of `sessions` (newest first).
+    static func group(_ sessions: [WorkoutSession], now: Date = Date()) -> [SessionGroup] {
+        var calendar = Calendar.current
+        calendar.firstWeekday = 2 // Monday, as in formatDay.
+        let week = calendar.dateInterval(of: .weekOfYear, for: now)
+        let thisYear = calendar.component(.year, from: now)
+        var groups: [SessionGroup] = []
+        for session in sessions {
+            let date = session.startedAt
+            let title: String
+            if let week, date >= week.start, date < week.end {
+                title = "Esta semana"
+            } else {
+                let month = months[calendar.component(.month, from: date) - 1]
+                let year = calendar.component(.year, from: date)
+                title = year == thisYear ? month : "\(month) \(year)"
+            }
+            if groups.last?.title == title {
+                groups[groups.count - 1].sessions.append(session)
+            } else {
+                groups.append(SessionGroup(title: title, sessions: [session]))
+            }
+        }
+        return groups
     }
 }
 
 /// Every session, newest first, and a way to add one the sensor missed.
 struct HistoryTab: View {
     @Environment(GymRepository.self) private var repo
-    @Environment(\.colors) private var c
 
     var body: some View {
         VStack(spacing: 0) {
@@ -38,21 +96,24 @@ struct HistoryTab: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if repo.sessions.isEmpty {
-                        Text("Aquí aparecerán tus sesiones cuando termines la primera.")
-                            .font(.text(17))
-                            .foregroundStyle(c.ink2)
-                            .padding(.bottom, 8)
-                    } else {
-                        Text("Toca una sesión para verla y editarla.")
-                            .font(.text(14))
-                            .foregroundStyle(c.ink2)
-                            .padding(.bottom, 4)
+                        NoteBox("Aquí aparecerán tus sesiones cuando termines la primera.")
+                            .padding(.bottom, 16)
                     }
-                    AddSessionRow()
-                    ForEach(repo.sessions) { SessionRow(session: $0) }
+                    // For a workout the sensor did not record.
+                    ListCard {
+                        ListRow("Agregar sesión sin sensor", icon: .plus, chevron: true,
+                                action: { Router.shared.push(.manualSession) })
+                    }
+                    ForEach(SessionGroup.group(repo.sessions)) { group in
+                        SectionTitle(group.title)
+                            .padding(.top, 24)
+                            .padding(.bottom, 8)
+                        SessionCard(sessions: group.sessions)
+                    }
                 }
-                .padding(EdgeInsets(top: 0, leading: kGutter, bottom: 24, trailing: kGutter))
+                .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 24, trailing: kGutter))
             }
+            .contentMargins(.bottom, kTabBarInset, for: .scrollContent)
         }
     }
 }
@@ -61,55 +122,69 @@ struct HistoryTab: View {
 /// exercise with its small chart.
 struct ProgressTab: View {
     @Environment(GymRepository.self) private var repo
-    @Environment(\.colors) private var c
 
     var body: some View {
         let routines = repo.trainedRoutines()
         let withWeight = repo.exercisesWithWeight()
+        let weights = sessionWeights(repo.sessions.reversed())
         VStack(spacing: 0) {
             TabHeader(title: "Progreso")
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
                     if routines.isEmpty && withWeight.isEmpty {
-                        Text("Aquí verás tu progreso cuando termines tu primera sesión.")
-                            .font(.text(17))
-                            .foregroundStyle(c.ink2)
+                        NoteBox("Aquí verás tu progreso cuando termines tu primera sesión.")
                     }
                     if !routines.isEmpty {
-                        AppLabel("Por rutina")
-                        ForEach(routines, id: \.id) { r in
-                            LinkRow(label: r.name) { Router.shared.push(.routineProgress(r.id)) }
+                        SectionTitle("Por rutina").padding(.bottom, 8)
+                        ListCard {
+                            ForEach(Array(routines.enumerated()), id: \.element.id) { i, r in
+                                if i > 0 { RowDivider() }
+                                ListRow(r.name, chevron: true, action: { Router.shared.push(.routineProgress(r.id)) })
+                            }
                         }
-                        Spacer().frame(height: 32)
+                        .padding(.bottom, 28)
                     }
                     if !withWeight.isEmpty {
-                        AppLabel("Peso por ejercicio")
-                        Text("Toca un ejercicio para ver su gráfica completa.")
-                            .font(.text(14))
-                            .foregroundStyle(c.ink2)
-                            .padding(.top, 4)
-                        ForEach(withWeight) { WeightRow(exercise: $0) }
+                        SectionTitle("Peso por ejercicio").padding(.bottom, 8)
+                        ListCard {
+                            ForEach(Array(withWeight.enumerated()), id: \.element.id) { i, e in
+                                if i > 0 { RowDivider() }
+                                WeightRow(exercise: e, weights: weights[e.id] ?? [])
+                            }
+                        }
                     }
                 }
-                .padding(EdgeInsets(top: 0, leading: kGutter, bottom: 24, trailing: kGutter))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 24, trailing: kGutter))
             }
+            .contentMargins(.bottom, kTabBarInset, for: .scrollContent)
         }
     }
+}
+
+/// The heaviest weight per session of every exercise, in the order of
+/// `sessions`, in one pass.
+@MainActor
+private func sessionWeights(_ sessions: [WorkoutSession]) -> [String: [Double]] {
+    var result: [String: [Double]] = [:]
+    for session in sessions {
+        for (id, sets) in Dictionary(grouping: session.sets, by: \.exerciseId) {
+            if let kg = ProgressMetric.weight.valueOf(sets) { result[id, default: []].append(kg) }
+        }
+    }
+    return result
 }
 
 /// One exercise in "Peso por ejercicio": its heaviest weight last session,
 /// the change from the session before, and a small chart of the last twelve.
 private struct WeightRow: View {
     let exercise: Exercise
-    @Environment(GymRepository.self) private var repo
+    /// Oldest first.
+    let weights: [Double]
     @Environment(\.colors) private var c
 
     var body: some View {
-        var values: [Double] = []
-        for (_, sets) in repo.historyFor(exercise.id) {
-            if let kg = ProgressMetric.weight.valueOf(sets) { values.append(kg) }
-        }
-        let recent = Array(values.suffix(12))
+        let recent = Array(weights.suffix(12))
         let latest = recent.last ?? 0
         let change = recent.count > 1 ? latest - recent[recent.count - 2] : nil
         let changeText = change.map { $0 == 0 ? "Igual que la sesión anterior" : formatSigned($0, decimals: 2) + " kg" }
@@ -117,65 +192,102 @@ private struct WeightRow: View {
 
         return Pressable(action: { Router.shared.push(.progress(exercise)) },
                          label: "\(exercise.name), \(formatKg(latest)) kg. \(changeText). Abrir su progreso.") {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(exercise.name)
-                        .font(.text(19, .medium))
+                        .font(.text(17))
                         .foregroundStyle(c.ink)
                         .lineLimit(1)
                     Text(changeText)
-                        .font(.text(14))
+                        .font(.text(13))
                         .foregroundStyle(c.ink2)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Sparkline(values: recent)
-                    .frame(width: 56, height: 28)
-                NumberWithUnit(value: formatKg(latest), unit: "kg", size: 28, unitSize: 13)
-                AppIcon(.forward, size: 20, color: c.ink3)
+                if recent.count > 1 {
+                    Sparkline(values: recent)
+                        .frame(width: 60, height: 32)
+                }
+                Text("\(formatKg(latest)) kg")
+                    .font(.text(17, .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(c.ink)
+                    .lineLimit(1)
+                    .fixedSize()
+                AppIcon(.forward, size: 16, color: c.ink3, strokeWidth: 3)
             }
-            .frame(height: 72)
-            .bottomRule(c.line)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .frame(minHeight: 72)
         }
     }
 }
 
-/// Opens "Agregar sesión", for a workout the sensor did not record.
-private struct AddSessionRow: View {
+/// One metric over time: the latest value, the period, the chart and the
+/// three figures under it. Shared by an exercise and a routine.
+private struct PeriodPanel: View {
+    let points: [ChartPoint]
+    let unit: String
+    let caption: String
+    var bestLabel = "Mejor marca"
+    let format: (Double) -> String
+    var step = false
+    @Binding var range: ProgressRange
     @Environment(\.colors) private var c
 
-    var body: some View {
-        Pressable(action: { Router.shared.push(.manualSession) },
-                  label: "Agregar una sesión sin el sensor") {
-            HStack(spacing: 10) {
-                AppIcon(.plus, size: 20, color: c.ink)
-                Text("Agregar sesión sin sensor")
-                    .font(.text(16, .semibold))
-                    .foregroundStyle(c.ink)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(height: 56)
-            .bottomRule(c.line)
+    private func tile(_ label: String, _ value: String?, _ footnote: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.text(13, .medium))
+                .foregroundStyle(c.ink2)
+                .minimumScaleFactor(0.8)
+            Text(value ?? "—")
+                .font(.number(32))
+                .foregroundStyle(c.ink)
+                .minimumScaleFactor(0.6)
+            Spacer(minLength: 0)
+            // A blank keeps the three tiles aligned when there is no date.
+            Text(footnote.isEmpty ? " " : footnote)
+                .font(.text(12, .medium))
+                .foregroundStyle(c.ink3)
+                .minimumScaleFactor(0.8)
         }
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .card(12)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(value.map { "\(label): \($0) \(unit), \(footnote)" } ?? "\(label): sin datos")
     }
-}
-
-private struct LinkRow: View {
-    let label: String
-    let onTap: () -> Void
-    @Environment(\.colors) private var c
 
     var body: some View {
-        Pressable(action: onTap) {
-            HStack {
-                Text(label)
-                    .font(.text(16, .semibold))
-                    .foregroundStyle(c.ink)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                AppIcon(.forward, color: c.ink)
+        let latest = points.last
+        let best = points.reduce(nil as ChartPoint?) { a, b in a == nil || b.value >= a!.value ? b : a }
+        let average = points.isEmpty ? nil : points.map(\.value).reduce(0, +) / Double(points.count)
+        let change = points.count < 2 ? nil : points.last!.value - points.first!.value
+
+        VStack(alignment: .leading, spacing: 0) {
+            NumberWithUnit(value: latest.map { format($0.value) } ?? "—",
+                           unit: latest == nil ? nil : unit, size: 72, unitSize: 17)
+                .minimumScaleFactor(0.6)
+            Text(latest.map { "\(caption) · última sesión, \(formatShortDate($0.date))" }
+                ?? "\(caption) · sin datos en este periodo")
+                .font(.text(13))
+                .foregroundStyle(c.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+            TabSwitch(tabs: ProgressRange.allCases, selected: range, label: \.label) { range = $0 }
+                .padding(.top, 12)
+            LineChart(points: points, format: format, step: step)
+                .card()
+                .padding(.top, 16)
+            HStack(spacing: 8) {
+                tile(bestLabel, best.map { format($0.value) }, best.map { formatShortDate($0.date) } ?? "")
+                tile("Promedio", average.map(format), "por sesión")
+                tile("Cambio", change.map { ($0 > 0 ? "+" : "") + format($0) },
+                     range == .all ? "desde el inicio" : "en \(range.label)")
             }
-            .frame(height: 56)
-            .bottomRule(c.line)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 16)
         }
     }
 }
@@ -270,17 +382,9 @@ enum ProgressRange: CaseIterable {
 struct ProgressScreen: View {
     let exercise: Exercise
     @Environment(GymRepository.self) private var repo
-    @Environment(\.colors) private var c
     @State private var metric: ProgressMetric = .weight
     @State private var range: ProgressRange = .weeks12
     @State private var didSetup = false
-
-    private func stat(_ label: String, _ value: String?, _ footnote: String) -> some View {
-        StatCell(label: label, value: {
-            NumberWithUnit(value: value ?? "—", unit: value == nil ? nil : metric.unit, size: 28, unitSize: 13)
-        }, footnote: footnote)
-        .padding(.vertical, 20)
-    }
 
     var body: some View {
         let now = Date()
@@ -291,68 +395,23 @@ struct ProgressScreen: View {
             }
             if let v = metric.valueOf(sets) { points.append(ChartPoint(date: session.startedAt, value: v)) }
         }
-        let latest = points.last
-        let best = points.reduce(nil as ChartPoint?) { a, b in a == nil || b.value >= a!.value ? b : a }
-        let average = points.isEmpty ? nil : points.map(\.value).reduce(0, +) / Double(points.count)
-        let change = points.count < 2 ? nil : points.last!.value - points.first!.value
 
         return VStack(spacing: 0) {
             BackHeader()
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(exercise.name)
-                        .font(.text(36, .medium))
-                        .foregroundStyle(c.ink)
-                    Spacer().frame(height: 6)
-                    Text("Progreso").font(.text(16)).foregroundStyle(c.ink2)
-                    Spacer().frame(height: 20)
-                    FlowLayout(spacing: 8, runSpacing: 8) {
+                    ScreenTitle(exercise.name, subtitle: "Progreso", size: 28)
+                    ChipRow {
                         ForEach(ProgressMetric.allCases, id: \.self) { m in
                             FillChip(label: m.label, selected: m == metric) { metric = m }
                         }
                     }
-                    Spacer().frame(height: 24)
-                    NumberWithUnit(value: latest.map { metric.format($0.value) } ?? "—",
-                                   unit: latest == nil ? nil : metric.unit, size: 64, unitSize: 18)
-                    Spacer().frame(height: 6)
-                    Text(latest == nil
-                        ? "\(metric.caption) · sin datos en este periodo"
-                        : "\(metric.caption) · última sesión, \(formatShortDate(latest!.date))")
-                        .font(.text(14))
-                        .foregroundStyle(c.ink2)
-                    Spacer().frame(height: 20)
-                    HStack(spacing: 24) {
-                        ForEach(ProgressRange.allCases, id: \.self) { r in
-                            let on = r == range
-                            Pressable(action: { range = r }) {
-                                Text(r.label)
-                                    .font(.text(15, on ? .semibold : .medium))
-                                    .foregroundStyle(on ? c.ink : c.ink2)
-                                    .frame(height: 44)
-                                    .overlay(alignment: .bottom) {
-                                        Rectangle().fill(on ? c.mark : .clear).frame(height: 2)
-                                    }
-                            }
-                        }
-                    }
-                    Spacer().frame(height: 20)
-                    LineChart(points: points, format: metric.format, step: metric.step)
-                    Spacer().frame(height: 16)
-                    HStack(alignment: .top, spacing: 0) {
-                        stat("Mejor marca", best.map { metric.format($0.value) },
-                             best.map { formatShortDate($0.date) } ?? "")
-                        Rectangle().fill(c.line).frame(width: 1)
-                        Spacer().frame(width: 14)
-                        stat("Promedio", average.map(metric.format), "por sesión")
-                        Rectangle().fill(c.line).frame(width: 1)
-                        Spacer().frame(width: 14)
-                        stat("Cambio", change.map { ($0 > 0 ? "+" : "") + metric.format($0) },
-                             range == .all ? "desde el inicio" : "en \(range.label)")
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .topRule(c.line)
-                    .bottomRule(c.line)
+                    .padding(.horizontal, -kGutter)
+                    .padding(.vertical, 12)
+                    PeriodPanel(points: points, unit: metric.unit, caption: metric.caption,
+                                format: metric.format, step: metric.step, range: $range)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 32, trailing: kGutter))
             }
         }
@@ -429,20 +488,11 @@ enum RoutineMetric: CaseIterable {
 /// How a routine's sessions add up over time: one chart per metric, the best
 /// mark, the average and the change, then its exercises and sessions.
 struct RoutineProgressScreen: View {
-    private static let visibleSessions = 5
     let routineId: String
     @Environment(GymRepository.self) private var repo
-    @Environment(\.colors) private var c
     @State private var metric: RoutineMetric = .volume
     @State private var range: ProgressRange = .weeks12
     @State private var didSetup = false
-
-    private func stat(_ label: String, _ value: String?, _ footnote: String) -> some View {
-        StatCell(label: label, value: {
-            NumberWithUnit(value: value ?? "—", unit: value == nil ? nil : metric.unit, size: 28, unitSize: 13)
-        }, footnote: footnote)
-        .padding(.vertical, 20)
-    }
 
     var body: some View {
         let all = repo.sessionsOf(routine: routineId)
@@ -455,11 +505,52 @@ struct RoutineProgressScreen: View {
             }
             if let v = metric.valueOf(session) { points.append(ChartPoint(date: session.startedAt, value: v)) }
         }
-        let latest = points.last
-        let best = points.reduce(nil as ChartPoint?) { a, b in a == nil || b.value >= a!.value ? b : a }
-        let average = points.isEmpty ? nil : points.map(\.value).reduce(0, +) / Double(points.count)
-        let change = points.count < 2 ? nil : points.last!.value - points.first!.value
 
+        return VStack(spacing: 0) {
+            BackHeader()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ScreenTitle(name, subtitle: "Progreso · \(all.count) \(plural(all.count, "sesión", "sesiones"))", size: 28)
+                    if all.isEmpty {
+                        NoteBox("Aquí verás tu progreso cuando termines esta rutina por primera vez.")
+                            .padding(.top, 24)
+                    } else {
+                        ChipRow {
+                            ForEach(RoutineMetric.allCases, id: \.self) { m in
+                                FillChip(label: m.label, selected: m == metric) { metric = m }
+                            }
+                        }
+                        .padding(.horizontal, -kGutter)
+                        .padding(.vertical, 12)
+                        PeriodPanel(points: points, unit: metric.unit, caption: metric.caption,
+                                    bestLabel: metric.bestLabel, format: metric.format, range: $range)
+                        RoutineLists(routineId: routineId)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 32, trailing: kGutter))
+            }
+        }
+        .onAppear {
+            guard !didSetup else { return }
+            didSetup = true
+            // Body-weight routines have no volume; start on something they have.
+            if !all.contains(where: { RoutineMetric.volume.valueOf($0) != nil }) { metric = .reps }
+        }
+    }
+}
+
+/// Exercises and last sessions of a routine. Its own view, so picking a
+/// metric or a period does not go over the sessions again.
+private struct RoutineLists: View {
+    private static let visibleSessions = 5
+    let routineId: String
+    @Environment(GymRepository.self) private var repo
+    @Environment(\.colors) private var c
+
+    var body: some View {
+        let all = repo.sessionsOf(routine: routineId)
+        let weights = sessionWeights(all)
         // Exercises done in these sessions, in the routine's order, then any
         // others (alternatives, exercises since removed from the routine).
         var exerciseIds = repo.routine(routineId)?.items.map(\.exerciseId) ?? []
@@ -469,90 +560,32 @@ struct RoutineProgressScreen: View {
         let done = Set(all.flatMap(\.exerciseIds))
         let exercises = exerciseIds.filter(done.contains).compactMap(repo.exercise)
 
-        return VStack(spacing: 0) {
-            BackHeader()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(name)
-                        .font(.text(36, .medium))
-                        .foregroundStyle(c.ink)
-                    Spacer().frame(height: 6)
-                    Text("Progreso · \(all.count) \(plural(all.count, "sesión", "sesiones"))")
-                        .font(.text(16))
-                        .foregroundStyle(c.ink2)
-                    if all.isEmpty {
-                        Text("Aquí verás tu progreso cuando termines esta rutina por primera vez.")
-                            .font(.text(17))
-                            .foregroundStyle(c.ink2)
-                            .padding(.top, 24)
-                    } else {
-                        Spacer().frame(height: 20)
-                        FlowLayout(spacing: 8, runSpacing: 8) {
-                            ForEach(RoutineMetric.allCases, id: \.self) { m in
-                                FillChip(label: m.label, selected: m == metric) { metric = m }
+        return VStack(alignment: .leading, spacing: 0) {
+            if !exercises.isEmpty {
+                SectionTitle("Por ejercicio")
+                    .padding(.top, 24)
+                    .padding(.bottom, 8)
+                ListCard {
+                    ForEach(Array(exercises.enumerated()), id: \.element.id) { i, e in
+                        if i > 0 { RowDivider() }
+                        ListRow(e.name, chevron: true, action: { Router.shared.push(.progress(e)) }) {
+                            if let kg = weights[e.id]?.last {
+                                Text("\(formatKg(kg)) kg")
+                                    .font(.text(17))
+                                    .monospacedDigit()
+                                    .foregroundStyle(c.ink2)
+                                    .lineLimit(1)
+                                    .fixedSize()
                             }
                         }
-                        Spacer().frame(height: 24)
-                        NumberWithUnit(value: latest.map { metric.format($0.value) } ?? "—",
-                                       unit: latest == nil ? nil : metric.unit, size: 64, unitSize: 18)
-                        Spacer().frame(height: 6)
-                        Text(latest == nil
-                            ? "\(metric.caption) · sin datos en este periodo"
-                            : "\(metric.caption) · última sesión, \(formatShortDate(latest!.date))")
-                            .font(.text(14))
-                            .foregroundStyle(c.ink2)
-                        Spacer().frame(height: 20)
-                        HStack(spacing: 24) {
-                            ForEach(ProgressRange.allCases, id: \.self) { r in
-                                let on = r == range
-                                Pressable(action: { range = r }) {
-                                    Text(r.label)
-                                        .font(.text(15, on ? .semibold : .medium))
-                                        .foregroundStyle(on ? c.ink : c.ink2)
-                                        .frame(height: 44)
-                                        .overlay(alignment: .bottom) {
-                                            Rectangle().fill(on ? c.mark : .clear).frame(height: 2)
-                                        }
-                                }
-                            }
-                        }
-                        Spacer().frame(height: 20)
-                        LineChart(points: points, format: metric.format)
-                        Spacer().frame(height: 16)
-                        HStack(alignment: .top, spacing: 0) {
-                            stat(metric.bestLabel, best.map { metric.format($0.value) },
-                                 best.map { formatShortDate($0.date) } ?? "")
-                            Rectangle().fill(c.line).frame(width: 1)
-                            Spacer().frame(width: 14)
-                            stat("Promedio", average.map(metric.format), "por sesión")
-                            Rectangle().fill(c.line).frame(width: 1)
-                            Spacer().frame(width: 14)
-                            stat("Cambio", change.map { ($0 > 0 ? "+" : "") + metric.format($0) },
-                                 range == .all ? "desde el inicio" : "en \(range.label)")
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                        .topRule(c.line)
-                        .bottomRule(c.line)
-
-                        if !exercises.isEmpty {
-                            AppLabel("Por ejercicio").padding(.top, 32)
-                            ForEach(exercises) { e in
-                                LinkRow(label: e.name) { Router.shared.push(.progress(e)) }
-                            }
-                        }
-
-                        AppLabel("Sesiones").padding(.top, 32)
-                        ForEach(all.reversed().prefix(Self.visibleSessions)) { SessionRow(session: $0) }
                     }
                 }
-                .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 32, trailing: kGutter))
             }
-        }
-        .onAppear {
-            guard !didSetup else { return }
-            didSetup = true
-            // Body-weight routines have no volume; start on something they have.
-            if !all.contains(where: { RoutineMetric.volume.valueOf($0) != nil }) { metric = .reps }
+
+            SectionTitle("Sesiones")
+                .padding(.top, 24)
+                .padding(.bottom, 8)
+            SessionCard(sessions: Array(all.reversed().prefix(Self.visibleSessions)))
         }
     }
 }

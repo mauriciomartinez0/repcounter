@@ -170,6 +170,8 @@ final class WorkoutController {
     private var chosenExercises: [Exercise]
     /// Items done without the sensor for the rest of the workout.
     private var manualItems: Set<Int> = []
+    /// What the sensor had counted when the set under way went on without it.
+    private(set) var manualStart: Int?
     private var freeWeight: Double?
 
     // Live tracking of the current set.
@@ -355,6 +357,7 @@ final class WorkoutController {
     private func begin(_ planned: PlannedSet, recalibrate: Bool) {
         let sameExercise = planned.exercise.id == exercise.id
         next = nil
+        manualStart = nil
         if let index = planned.itemIndex { itemIndex = index }
         setNumber = planned.setNumber
         exercise = planned.exercise
@@ -375,6 +378,7 @@ final class WorkoutController {
         // A picker can answer after the workout was left.
         if disposed { return }
         phase = .calibrating
+        manualStart = nil
         calibrated = false
         resetTracking()
         devBegin()
@@ -746,7 +750,7 @@ final class WorkoutController {
     // MARK: - Without the sensor
 
     /// "Registrar sin sensor", for the rest of the workout: the item
-    /// calibrating, or the one of `next` while moving the sensor.
+    /// calibrating or counting, or the one of `next` while moving the sensor.
     func setManual(_ on: Bool) {
         guard !isFree else { return }
         switch phase {
@@ -755,6 +759,15 @@ final class WorkoutController {
             manualItems.insert(itemIndex)
             analysisNote = nil
             beginManual()
+        case .counting:
+            // The connection was lost: the set goes on from what was counted.
+            // Not `reps`, which can still be the count of the set before.
+            guard on else { return }
+            let counted = lastRepCount
+            manualItems.insert(itemIndex)
+            analysisNote = nil
+            beginManual()
+            manualStart = counted > 0 ? counted : nil
         case .transitioning:
             guard let index = next?.itemIndex else { return }
             if on { manualItems.insert(index) } else { manualItems.remove(index) }

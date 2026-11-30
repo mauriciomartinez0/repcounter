@@ -137,7 +137,8 @@ struct SummaryScreen: View {
             let sure = await confirm(
                 title: "¿Eliminar este entrenamiento?",
                 message: "Se quita del historial y del progreso, también en tus otros teléfonos.",
-                confirmLabel: "Eliminar"
+                confirmLabel: "Eliminar",
+                destructive: true
             )
             guard sure else { return }
             repo.deleteSession(session.id)
@@ -173,120 +174,125 @@ struct SummaryScreen: View {
             if !justFinished { BackHeader() }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if justFinished {
-                        AppLabel("Sesión completada")
-                        Spacer().frame(height: 4)
-                    }
-                    if session.isFree {
-                        Pressable(action: rename, label: "\(session.title). Cambiar el nombre") {
-                            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                Text(session.title)
-                                    .font(.text(36, .medium))
-                                    .foregroundStyle(c.ink)
-                                    .multilineTextAlignment(.leading)
-                                AppIcon(.edit, size: 20, color: c.ink2)
-                            }
-                        }
-                    } else {
-                        Text(session.title)
-                            .font(.text(36, .medium))
-                            .foregroundStyle(c.ink)
-                    }
-                    Spacer().frame(height: 6)
-                    Pressable(action: editDate, label: "\(formatDay(session.startedAt)), "
-                              + "\(formatTime(session.startedAt)). Cambiar la fecha") {
-                        HStack(spacing: 8) {
-                            Text("\(formatDay(session.startedAt)) · \(formatTime(session.startedAt)) · \(countText)")
-                                .font(.text(16))
-                                .foregroundStyle(c.ink2)
-                            AppIcon(.edit, size: 16, color: c.ink2)
-                        }
-                        .frame(minHeight: 44, alignment: .leading)
-                    }
-                    Spacer().frame(height: 28)
-                    StatPair {
-                        StatCell(
-                            label: "Volumen total",
-                            value: {
-                                NumberWithUnit(value: formatNumber(session.volumeKg), unit: "kg",
-                                               size: 64, unitSize: 18)
-                            },
-                            footnote: previous.map { "\(formatSigned(session.volumeKg - $0.volumeKg)) kg" },
-                            footnoteColor: session.volumeKg >= (previous?.volumeKg ?? 0) ? c.mark : c.ink
+                    heading(countText)
+                        .padding(.bottom, 8)
+
+                    HStack(spacing: 12) {
+                        StatTile(
+                            label: "Volumen total", value: formatNumber(session.volumeKg), unit: "kg",
+                            footnote: previous.map { "\(formatSigned(session.volumeKg - $0.volumeKg)) kg" }
                         )
-                    } right: {
-                        StatCell(
-                            label: "Duración",
-                            value: { NumberWithUnit(value: "\(minutes)", unit: "min", size: 64, unitSize: 18) },
+                        .frame(maxWidth: .infinity)
+                        StatTile(
+                            label: "Duración", value: "\(minutes)", unit: "min",
                             footnote: previous.map {
                                 "\(formatSigned(Double(minutes - wholeMinutes($0.duration)))) min"
-                            },
-                            footnoteColor: c.ink
+                            }
                         )
+                        .frame(maxWidth: .infinity)
                     }
                     if let previous {
-                        Spacer().frame(height: 16)
                         Text("Comparado con la última vez: \(formatDayLower(previous.startedAt)).")
-                            .font(.text(14))
+                            .font(.text(13))
                             .foregroundStyle(c.ink2)
+                            .padding(.top, 12)
                     }
-                    Spacer().frame(height: 32)
-                    AppLabel("Ejercicios")
-                    Spacer().frame(height: 4)
-                    Text(justFinished && session.sets.isEmpty
-                        ? "Eliminaste todas las series: al tocar Listo no se guarda el entrenamiento."
-                        : session.sets.contains { $0.trace != nil }
-                        ? "Toca un ejercicio para editarlo: ver el recorrido de cada serie, cambiar repeticiones y peso, agregar o eliminar series."
-                        : "Toca un ejercicio para editarlo: cambiar repeticiones y peso, agregar o eliminar series.")
-                        .font(.text(14))
-                        .foregroundStyle(c.ink2)
-                    Spacer().frame(height: 4)
-                    ForEach(Array(exerciseIds.enumerated()), id: \.element) { i, id in
-                        let name = repo.exercise(id)?.name ?? id
-                        SummaryExerciseRow(
-                            name: name,
-                            sets: session.sets.filter { $0.exerciseId == id },
-                            last: false,
-                            onTap: { edit(id, name) }
-                        )
-                    }
-                    Pressable(action: addExercise, label: "Agregar un ejercicio que no quedó registrado") {
-                        HStack(spacing: 10) {
-                            AppIcon(.plus, size: 20, color: c.ink)
-                            Text("Agregar ejercicio")
-                                .font(.text(16, .semibold))
-                                .foregroundStyle(c.ink)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .frame(height: 52)
-                    }
-                    if !justFinished && session.isFree && !repo.mergeCandidates(for: session, limit: 1).isEmpty {
-                        Pressable(action: merge, label: "Unir con otro entrenamiento libre") {
-                            HStack(spacing: 10) {
-                                AppIcon(.plus, size: 20, color: c.ink)
-                                Text("Unir con otro entrenamiento libre")
-                                    .font(.text(16, .semibold))
-                                    .foregroundStyle(c.ink)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    SectionTitle("Ejercicios")
+                        .padding(.top, 28)
+                        .padding(.bottom, 8)
+                    if !exerciseIds.isEmpty {
+                        ListCard {
+                            ForEach(Array(exerciseIds.enumerated()), id: \.element) { i, id in
+                                let name = repo.exercise(id)?.name ?? id
+                                SummaryExerciseRow(
+                                    name: name,
+                                    sets: session.sets.filter { $0.exerciseId == id },
+                                    last: i == exerciseIds.count - 1,
+                                    onTap: { edit(id, name) }
+                                )
                             }
-                            .frame(height: 52)
-                            .topRule(c.line)
                         }
                     }
+                    if justFinished && session.sets.isEmpty {
+                        NoteBox("Eliminaste todas las series: al tocar Listo no se guarda el entrenamiento.",
+                                kind: .warning, icon: .warning)
+                    } else {
+                        Text(session.sets.contains { $0.trace != nil }
+                            ? "Toca un ejercicio para editarlo: ver el recorrido de cada serie, cambiar repeticiones y peso, agregar o eliminar series."
+                            : "Toca un ejercicio para editarlo: cambiar repeticiones y peso, agregar o eliminar series.")
+                            .font(.text(13))
+                            .foregroundStyle(c.ink2)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 8)
+                    }
+
+                    ListCard {
+                        ListRow("Agregar ejercicio", icon: .plus, action: addExercise)
+                            .accessibilityLabel("Agregar un ejercicio que no quedó registrado")
+                        if !justFinished && session.isFree
+                            && !repo.mergeCandidates(for: session, limit: 1).isEmpty {
+                            RowDivider(inset: 52)
+                            ListRow("Unir con otro entrenamiento libre", icon: .link, action: merge)
+                        }
+                    }
+                    .padding(.top, 12)
+
                     if !justFinished {
-                        Spacer().frame(height: 32)
-                        TextAction(label: "Eliminar entrenamiento", action: deleteWorkout)
-                            .frame(maxWidth: .infinity)
+                        ListCard {
+                            ListRow("Eliminar entrenamiento", icon: .trash, titleColor: c.red, action: deleteWorkout)
+                        }
+                        .padding(.top, 24)
                     }
                 }
-                .padding(EdgeInsets(top: justFinished ? 40 : 8, leading: kGutter, bottom: 24, trailing: kGutter))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(EdgeInsets(top: justFinished ? 20 : 8, leading: kGutter, bottom: 24, trailing: kGutter))
             }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if justFinished {
                 PrimaryButton("Listo", action: close)
-                    .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 32, trailing: kGutter))
+                    .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 12, trailing: kGutter))
+                    .background(c.bg.ignoresSafeArea(edges: .bottom))
             }
         }
         .blocksBack(route, justFinished)
+    }
+
+    /// Title and date. Both open to edit; only free workouts can be renamed.
+    private func heading(_ countText: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if justFinished {
+                Text("Sesión completada")
+                    .font(.text(15, .semibold))
+                    .foregroundStyle(c.ink2)
+                    .padding(.bottom, 4)
+            }
+            if session.isFree {
+                Pressable(action: rename, label: "\(session.title). Cambiar el nombre") {
+                    HStack(spacing: 10) {
+                        ScreenTitle(session.title)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                        AppIcon(.edit, size: 22, color: c.ink2)
+                            .frame(width: 44, height: 44, alignment: .trailing)
+                    }
+                }
+            } else {
+                ScreenTitle(session.title)
+            }
+            Pressable(action: editDate, label: "\(formatDay(session.startedAt)), "
+                      + "\(formatTime(session.startedAt)), \(countText). Cambiar la fecha") {
+                HStack(spacing: 8) {
+                    Text("\(formatDay(session.startedAt)) · \(formatTime(session.startedAt)) · \(countText)")
+                        .font(.text(15))
+                        .foregroundStyle(c.ink2)
+                        .multilineTextAlignment(.leading)
+                    AppIcon(.edit, size: 16, color: c.ink2)
+                }
+                .frame(minHeight: 44, alignment: .leading)
+            }
+        }
     }
 }
 
@@ -340,38 +346,28 @@ struct SummaryExerciseRow: View {
 
     var body: some View {
         let d = SetsDescription(sets)
-        let title = Text(name).font(.text(17, .medium)).foregroundStyle(c.ink).lineLimit(1)
-        let details = Group {
-            if d.compact {
-                HStack(spacing: 12) {
-                    title.frame(maxWidth: .infinity, alignment: .leading)
-                    Text(d.text).font(.text(15)).foregroundStyle(c.ink2)
+        let detail = d.text + (d.missedTarget && d.target != nil ? " · objetivo \(d.target!)" : "")
+        Pressable(action: onTap, label: "Editar \(name)") {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name)
+                        .font(.text(17))
+                        .foregroundStyle(c.ink)
+                    Text(detail)
+                        .font(.text(13))
+                        .foregroundStyle(c.ink2)
                 }
-            } else {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 12) {
-                        title.frame(maxWidth: .infinity, alignment: .leading)
-                        Text("\(sets.count) \(plural(sets.count, "serie", "series"))")
-                            .font(.text(15))
-                            .foregroundStyle(c.ink2)
-                    }
-                    (Text(d.text).foregroundColor(c.ink2)
-                        + Text(d.missedTarget && d.target != nil ? " · objetivo \(d.target!)" : "")
-                        .foregroundColor(c.ink3))
-                        .font(.text(15))
-                }
-                .padding(.vertical, 10)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // The pencil says the row opens to edit, not just to look.
+                AppIcon(.edit, size: 20, color: c.ink2)
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(minHeight: 68)
         }
-        // The pencil says the row opens to edit, not just to look.
-        let row = HStack(spacing: 14) {
-            details.frame(maxWidth: .infinity)
-            AppIcon(.edit, size: 20, color: c.ink2)
-        }
-        .frame(minHeight: 52)
-        .bottomRule(c.line, visible: !last)
-
-        Pressable(action: onTap, label: "Editar \(name)") { row }
+        .accessibilityValue("\(sets.count) \(plural(sets.count, "serie", "series")), \(detail)")
+        if !last { RowDivider() }
     }
 }
 
@@ -388,7 +384,6 @@ func askSessionName(initial: String) async -> String? {
 private struct SessionNameSheet: View {
     let initial: String
     let finish: (String?) -> Void
-    @Environment(\.colors) private var c
     @State private var text: String?
     @FocusState private var focused: Bool
 
@@ -400,12 +395,9 @@ private struct SessionNameSheet: View {
                               set: { text = String($0.prefix(Self.maxLength)) })
         let name = binding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
         VStack(alignment: .leading, spacing: 0) {
-            Text("Nombre").font(.text(22, .semibold)).foregroundStyle(c.ink)
-            Spacer().frame(height: 4)
-            Text("Para reconocerlo en el historial: \"Pierna en casa\", \"Brazos y hombros\".")
-                .font(.text(16))
-                .foregroundStyle(c.ink2)
-            Spacer().frame(height: 16)
+            SheetTitle("Nombre",
+                       subtitle: "Para reconocerlo en el historial: “Pierna en casa”, “Brazos y hombros”.")
+            Spacer().frame(height: 20)
             AppTextField(label: "Nombre del entrenamiento", hint: "Entrenamiento libre", text: binding,
                          focus: $focused, submitLabel: .done,
                          onSubmit: { if !name.isEmpty { finish(name) } })
@@ -433,47 +425,53 @@ private struct MergePickerSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Unir con…").font(.text(22, .semibold)).foregroundStyle(c.ink)
-            Spacer().frame(height: 4)
-            Text("Entrenamientos libres, primero los más cercanos en el tiempo.")
-                .font(.text(16))
-                .foregroundStyle(c.ink2)
-            Spacer().frame(height: 12)
-            let list = VStack(spacing: 0) {
-                ForEach(candidates) { s in
-                    let names = s.exerciseIds.compactMap { repo.exercise($0)?.name }
-                    Pressable(action: { finish(s) }, label: "\(s.title), \(formatDay(s.startedAt))") {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(s.title)
-                                .font(.text(17, .medium))
-                                .foregroundStyle(c.ink)
-                                .lineLimit(1)
-                            Text("\(formatDay(s.startedAt)) · \(formatTime(s.startedAt)) · "
-                                + "\(s.sets.count) \(plural(s.sets.count, "serie", "series"))")
-                                .font(.text(14))
-                                .foregroundStyle(c.ink2)
-                            if !names.isEmpty {
-                                Text(names.joined(separator: ", "))
-                                    .font(.text(14))
-                                    .foregroundStyle(c.ink3)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 12)
-                        .bottomRule(c.line)
-                    }
+            SheetTitle("Unir con…", subtitle: "Entrenamientos libres, primero los más cercanos en el tiempo.")
+            Spacer().frame(height: 16)
+            HeightCap(height: 360) {
+                ViewThatFits(in: .vertical) {
+                    list
+                    ScrollView { list }
                 }
             }
-            if candidates.count > 4 {
-                ScrollView { list }.frame(height: 360)
-            } else {
-                list
-            }
-            Spacer().frame(height: 16)
-            TextAction(label: "Cancelar") { finish(nil) }
-                .frame(maxWidth: .infinity)
+            Spacer().frame(height: 20)
+            SecondaryButton("Cancelar", height: 56) { finish(nil) }
         }
+    }
+
+    private var list: some View {
+        VStack(spacing: 0) {
+            ForEach(candidates) { s in
+                let names = s.exerciseIds.compactMap { repo.exercise($0)?.name }
+                let when = "\(formatDay(s.startedAt)) · \(formatTime(s.startedAt))"
+                let count = "\(s.exerciseIds.count) \(plural(s.exerciseIds.count, "ejercicio", "ejercicios")) · "
+                    + "\(s.sets.count) \(plural(s.sets.count, "serie", "series"))"
+                Pressable(action: { finish(s) }, label: "\(s.title), \(when), \(count)") {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(s.title)
+                            .font(.text(17))
+                            .foregroundStyle(c.ink)
+                            .lineLimit(1)
+                        Text("\(when) · \(count)")
+                            .font(.text(13))
+                            .foregroundStyle(c.ink2)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        if !names.isEmpty {
+                            Text(names.joined(separator: ", "))
+                                .font(.text(13))
+                                .foregroundStyle(c.ink2)
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .frame(minHeight: 68)
+                }
+                if s.id != candidates.last?.id { RowDivider() }
+            }
+        }
+        .background(c.fill, in: RoundedRectangle(cornerRadius: kRadius))
     }
 }
 
@@ -489,7 +487,6 @@ private struct SessionTimeSheet: View {
     let initialStart: Date
     let initialMinutes: Int
     let finish: ((Date, Int)?) -> Void
-    @Environment(\.colors) private var c
     @State private var start: Date?
     @State private var minutes: Int?
 
@@ -497,44 +494,202 @@ private struct SessionTimeSheet: View {
         let currentStart = Binding(get: { start ?? initialStart }, set: { start = $0 })
         let currentMinutes = minutes ?? initialMinutes
         VStack(alignment: .leading, spacing: 0) {
-            Text("Fecha y hora").font(.text(22, .semibold)).foregroundStyle(c.ink)
-            Spacer().frame(height: 4)
-            Text("Cuándo empezaste y cuánto duró.")
-                .font(.text(16))
-                .foregroundStyle(c.ink2)
+            SheetTitle("Fecha y hora", subtitle: "Cuándo empezaste y cuánto duró.")
             Spacer().frame(height: 16)
-            SessionTimeFields(start: currentStart, minutes: currentMinutes) { minutes = $0 }
+            SessionTimeFields(start: currentStart, minutes: currentMinutes, inSheet: true) { minutes = $0 }
             Spacer().frame(height: 28)
             PrimaryButton("Listo") { finish((currentStart.wrappedValue, currentMinutes)) }
         }
     }
 }
 
-/// Start (not in the future) and length in minutes, as two ruled rows.
+/// Start (not in the future) and length in minutes, as a two-row card.
 struct SessionTimeFields: View {
     @Binding var start: Date
     let minutes: Int
+    /// Sheets have their own background: the card and buttons swap tones.
+    var inSheet = false
     let onMinutes: (Int) -> Void
     @Environment(\.colors) private var c
 
     var body: some View {
         VStack(spacing: 0) {
-            DatePicker("Inicio", selection: $start, in: ...Date(),
-                       displayedComponents: [.date, .hourAndMinute])
+            // The date and time do not always fit beside the label.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    rowLabel("Inicio", icon: .calendar)
+                    Spacer(minLength: 0)
+                    picker
+                }
+                VStack(alignment: .trailing, spacing: 8) {
+                    rowLabel("Inicio", icon: .calendar)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    picker
+                }
+                .padding(.vertical, 8)
+            }
+            .frame(minHeight: 52)
+            .padding(.horizontal, 16)
+            RowDivider(inset: 52)
+            HStack(spacing: 0) {
+                rowLabel("Duración (min)", icon: .history)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                EditStepper(
+                    decreaseLabel: "Quitar una de minutos", increaseLabel: "Sumar una de minutos",
+                    buttonColor: inSheet ? c.elevated : c.fill,
+                    centerWidth: 56,
+                    decrease: minutes > 1 ? { onMinutes(minutes - 1) } : nil,
+                    increase: minutes < 600 ? { onMinutes(minutes + 1) } : nil
+                ) {
+                    CountValue(value: minutes, label: "minutos", min: 1, max: 600, onChanged: onMinutes)
+                }
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 60)
+        }
+        .background(inSheet ? c.fill : c.surface, in: RoundedRectangle(cornerRadius: kRadius))
+    }
+
+    private var picker: some View {
+        DatePicker("Inicio", selection: $start, in: ...Date(), displayedComponents: [.date, .hourAndMinute])
+            .labelsHidden()
+            .tint(c.ink)
+            .fixedSize()
+    }
+
+    private func rowLabel(_ text: String, icon: AppIconKind) -> some View {
+        HStack(spacing: 12) {
+            AppIcon(icon, size: 24, color: c.ink)
+            Text(text)
                 .font(.text(17))
                 .foregroundStyle(c.ink)
-                .tint(c.ink)
-                .frame(minHeight: 52)
-                .bottomRule(c.line)
-            HStack {
-                Text("Duración (min)")
-                    .font(.text(17))
-                    .foregroundStyle(c.ink)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                CountStepper(value: minutes, min: 1, max: 600, label: "minutos", compact: true, onChanged: onMinutes)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+    }
+}
+
+// MARK: - Sheet helpers
+
+/// Round − and + around a value, sized so several line up in a column.
+private struct EditStepper<Center: View>: View {
+    let decreaseLabel: String
+    let increaseLabel: String
+    let buttonColor: Color
+    var centerWidth: CGFloat = 98
+    let decrease: (() -> Void)?
+    let increase: (() -> Void)?
+    @ViewBuilder let center: Center
+    @Environment(\.colors) private var c
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            button(.minus, decreaseLabel, decrease)
+            center.frame(width: centerWidth)
+            button(.plus, increaseLabel, increase)
+        }
+    }
+
+    private func button(_ icon: AppIconKind, _ label: String, _ action: (() -> Void)?) -> some View {
+        Pressable(action: action, label: label) {
+            AppIcon(icon, size: 20, color: c.ink)
+                .frame(width: 44, height: 44)
+                .background(buttonColor, in: Circle())
+                .opacity(action == nil ? 0.4 : 1)
+        }
+    }
+}
+
+/// A whole number; tapping it types it.
+private struct CountValue: View {
+    let value: Int
+    let label: String
+    let min: Int
+    let max: Int
+    let onChanged: (Int) -> Void
+    @Environment(\.colors) private var c
+
+    var body: some View {
+        Pressable(action: typeValue, label: "Escribir \(label)") {
+            Text("\(value)")
+                .font(.text(17, .semibold))
+                .monospacedDigit()
+                .foregroundStyle(c.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .accessibilityValue("\(value)")
+    }
+
+    private func typeValue() {
+        Task {
+            if let n = await askCount(title: label.prefix(1).uppercased() + label.dropFirst(),
+                                      initial: value, min: min, max: max) {
+                onChanged(n)
             }
-            .frame(minHeight: 64)
-            .bottomRule(c.line)
+        }
+    }
+}
+
+/// The weight of one set, with the same steps and units as WeightStepper.
+private struct WeightEditStepper: View {
+    let valueKg: Double?
+    let onChanged: (Double?) -> Void
+    @Environment(\.colors) private var c
+    @AppStorage(WeightUnit.storageKey) private var unit: WeightUnit = .kg
+
+    /// The API takes up to 500 kg.
+    private static let maxKg = 500.0
+
+    var body: some View {
+        EditStepper(
+            decreaseLabel: "Bajar peso", increaseLabel: "Subir peso", buttonColor: c.elevated,
+            decrease: valueKg.map { v in { onChanged(stepped(v, by: -unit.step)) } },
+            increase: increase
+        ) {
+            VStack(spacing: 0) {
+                Pressable(action: typeWeight, label: "Escribir el peso") {
+                    Text(valueKg.map { "\(unit.format(kg: $0)) \(unit.rawValue)" } ?? "Corporal")
+                        .font(.text(17, .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(c.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .padding(.bottom, 4)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .bottom)
+                }
+                .accessibilityValue(valueKg.map { "\(unit.format(kg: $0)) \(unit.rawValue)" } ?? "Corporal")
+                // The same weight in the other unit; tap to use that one.
+                Pressable(action: { tick(); unit = unit.other },
+                          label: "Cambiar a \(unit.other == .kg ? "kilos" : "libras")") {
+                    Text(valueKg.map { "\(unit.other.format(kg: $0)) \(unit.other.rawValue)" }
+                         ?? "en \(unit.rawValue) · \(unit.other.rawValue)")
+                        .font(.text(12, .medium))
+                        .foregroundStyle(c.ink2)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .top)
+                }
+            }
+        }
+    }
+
+    private var increase: (() -> Void)? {
+        guard let next = stepped(valueKg ?? 0, by: unit.step), next <= Self.maxKg else { return nil }
+        return { onChanged(next) }
+    }
+
+    /// Same rounding as WeightStepper: 20,41 kg reads as 45 lb and +5 is 50.
+    private func stepped(_ kg: Double, by delta: Double) -> Double? {
+        let shown = (unit.fromKg(kg) * 100).rounded() / 100
+        let next = (unit == .kg ? shown : (shown * 10).rounded() / 10) + delta
+        return next <= 0 ? nil : unit.toKg(next)
+    }
+
+    private func typeWeight() {
+        Task {
+            if let entry = await askWeight(initial: valueKg, maxKg: Self.maxKg) { onChanged(entry.kg) }
         }
     }
 }
@@ -575,19 +730,45 @@ private struct RepsSheet: View {
     @Environment(\.colors) private var c
     @State private var value: Int?
 
+    private static let maxReps = 999
+
+    private func typeReps(_ current: Int) {
+        Task {
+            if let n = await askCount(title: "Repeticiones", initial: current, min: 0, max: Self.maxReps) {
+                value = n
+            }
+        }
+    }
+
+    private func stepButton(_ icon: AppIconKind, _ label: String, _ action: (() -> Void)?) -> some View {
+        Pressable(action: action, label: label) {
+            AppIcon(icon, size: 28, color: c.ink)
+                .frame(width: 72, height: 72)
+                .background(c.fill, in: Circle())
+                .opacity(action == nil ? 0.4 : 1)
+        }
+    }
+
     var body: some View {
         let current = value ?? initial
         VStack(alignment: .leading, spacing: 0) {
-            Text(title).font(.text(22, .semibold)).foregroundStyle(c.ink)
-            Spacer().frame(height: 4)
-            Text(target == nil
+            SheetTitle(title, subtitle: target == nil
                 ? "Repeticiones que hiciste en esta serie."
                 : "Repeticiones que hiciste. El objetivo era \(target!).")
-                .font(.text(16))
-                .foregroundStyle(c.ink2)
             Spacer().frame(height: 24)
-            CountStepper(value: current) { value = $0 }
-                .frame(maxWidth: .infinity)
+            HStack(spacing: 8) {
+                stepButton(.minus, "Quitar una repetición", current > 0 ? { value = current - 1 } : nil)
+                Pressable(action: { typeReps(current) }, label: "\(current) repeticiones. Toca para escribirlas.") {
+                    Text("\(current)")
+                        .font(.number(130))
+                        .foregroundStyle(c.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 130)
+                }
+                stepButton(.plus, "Sumar una repetición", current < Self.maxReps ? { value = current + 1 } : nil)
+            }
             Spacer().frame(height: 28)
             PrimaryButton("Listo") { finish(current) }
         }
@@ -615,35 +796,26 @@ private struct SetsSheet: View {
     var body: some View {
         let sets = current ?? initial
         VStack(alignment: .leading, spacing: 0) {
-            AppLabel("Editar")
-            Spacer().frame(height: 2)
-            Text(exerciseName).font(.text(22, .semibold)).foregroundStyle(c.ink)
-            Spacer().frame(height: 4)
-            Text(sets.contains { $0.trace != nil }
+            SheetTitle(exerciseName, subtitle: sets.contains { $0.trace != nil }
                 ? "El recorrido que grabó el sensor en cada serie. Toca un número para escribirlo, o usa − y +."
                 : "Toca un número para escribirlo, o usa − y +. Agrega las series que faltaron o elimina las que sobran.")
-                .font(.text(16))
-                .foregroundStyle(c.ink2)
-            Spacer().frame(height: 12)
+            Spacer().frame(height: 16)
             // Short lists sit in the sheet as they are; long ones scroll.
-            if sets.count > 3 || (sets.count > 1 && sets.contains { $0.trace != nil }) {
-                ScrollView { rows(sets) }.frame(height: 400)
-            } else {
-                rows(sets)
-            }
-            Pressable(action: { add(to: sets) }, label: "Agregar una serie") {
-                HStack(spacing: 10) {
-                    AppIcon(.plus, size: 20, color: c.ink)
-                    Text("Agregar serie")
-                        .font(.text(16, .semibold))
-                        .foregroundStyle(c.ink)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+            HeightCap(height: 480) {
+                ViewThatFits(in: .vertical) {
+                    rows(sets)
+                    ScrollView { rows(sets) }
                 }
-                .frame(height: 52)
             }
-            .disabled(sets.count >= Self.maxSets)
-            Spacer().frame(height: 12)
-            PrimaryButton("Listo", action: done)
+            Pressable(action: sets.count < Self.maxSets ? { add(to: sets) } : nil, label: "Agregar una serie") {
+                Text("Agregar serie")
+                    .font(.text(17, .semibold))
+                    .foregroundStyle(c.ink)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .opacity(sets.count < Self.maxSets ? 1 : 0.4)
+            }
+            PrimaryButton("Listo", height: 56, action: done)
         }
     }
 
@@ -675,7 +847,8 @@ private struct SetsSheet: View {
                 title: "¿Eliminar la serie \(s.setNumber)?",
                 message: "Se quita del entrenamiento: \(s.reps) \(plural(s.reps, "repetición", "repeticiones")) "
                     + "con \(weight).",
-                confirmLabel: "Eliminar"
+                confirmLabel: "Eliminar",
+                destructive: true
             )
             guard sure else { return }
             var updated = sets
@@ -692,44 +865,60 @@ private struct SetsSheet: View {
     }
 
     private func rows(_ sets: [SetRecord]) -> some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 12) {
             ForEach(Array(sets.enumerated()), id: \.offset) { i, s in
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text("Serie \(s.setNumber)").font(.text(17, .medium)).foregroundStyle(c.ink)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 8) {
+                        Text("Serie \(s.setNumber)").font(.text(17, .semibold)).foregroundStyle(c.ink)
                         if let target = s.targetReps {
-                            Text("objetivo \(target)").font(.text(14)).foregroundStyle(c.ink2)
+                            Text("objetivo \(target)").font(.text(13)).foregroundStyle(c.ink2)
                         }
                         Spacer(minLength: 8)
-                        TextAction(label: "Eliminar", size: 14, underline: true) { delete(at: i, in: sets) }
+                        TextAction(label: "Eliminar", color: c.red, weight: .semibold, size: 13) {
+                            delete(at: i, in: sets)
+                        }
+                        .accessibilityLabel("Eliminar la serie \(s.setNumber)")
                     }
+                    .frame(minHeight: 48)
                     if let trace = s.trace {
-                        TraceChart(trace: trace, height: 64)
-                            .padding(.bottom, 4)
+                        TraceChart(trace: trace, height: 60)
+                            .padding(.bottom, 12)
                     }
-                    HStack(alignment: .bottom, spacing: 0) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            AppLabel("Repeticiones")
-                            CountStepper(value: s.reps, compact: true) { v in
-                                var updated = sets
-                                updated[i].reps = v
-                                update(updated)
+                    HStack(spacing: 8) {
+                        Text("Repeticiones").font(.text(15)).foregroundStyle(c.ink2)
+                        Spacer(minLength: 0)
+                        EditStepper(
+                            decreaseLabel: "Quitar una de repeticiones",
+                            increaseLabel: "Sumar una de repeticiones",
+                            buttonColor: c.elevated,
+                            decrease: s.reps > 0 ? { setReps(s.reps - 1, at: i, in: sets) } : nil,
+                            increase: s.reps < 999 ? { setReps(s.reps + 1, at: i, in: sets) } : nil
+                        ) {
+                            CountValue(value: s.reps, label: "repeticiones", min: 0, max: 999) {
+                                setReps($0, at: i, in: sets)
                             }
                         }
-                        Spacer(minLength: 8)
-                        VStack(alignment: .leading, spacing: 4) {
-                            AppLabel("Peso")
-                            WeightStepper(valueKg: s.weightKg, large: false, compact: true) { kg in
-                                var updated = sets
-                                updated[i].weightKg = kg
-                                update(updated)
-                            }
+                    }
+                    .padding(.bottom, 8)
+                    HStack(alignment: .top, spacing: 8) {
+                        Text("Peso").font(.text(15)).foregroundStyle(c.ink2).frame(height: 44)
+                        Spacer(minLength: 0)
+                        WeightEditStepper(valueKg: s.weightKg) { kg in
+                            var updated = sets
+                            updated[i].weightKg = kg
+                            update(updated)
                         }
                     }
                 }
-                .padding(.vertical, 12)
-                .bottomRule(c.line)
+                .padding(.horizontal, 16)
+                .background(c.fill, in: RoundedRectangle(cornerRadius: kRadius))
             }
         }
+    }
+
+    private func setReps(_ reps: Int, at i: Int, in sets: [SetRecord]) {
+        var updated = sets
+        updated[i].reps = reps
+        update(updated)
     }
 }

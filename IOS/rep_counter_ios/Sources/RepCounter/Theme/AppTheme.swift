@@ -1,13 +1,16 @@
-// Design tokens from the style guide: two themes, one accent, no shadows or
-// gradients. Every screen reads its colors from `AppColors` (environment
+// Design tokens: two themes, neutral actions, lime only for the sensor and the
+// data it measures. Every screen reads its colors from `AppColors` (environment
 // `\.colors`) so the dark-mode switch in Ajustes changes the whole app at once.
 
 import CoreText
 import SwiftUI
 
 /// Side margin used by every screen.
-let kGutter: CGFloat = 24
-let kRadius: CGFloat = 6
+let kGutter: CGFloat = 20
+let kRadius: CGFloat = 16
+let kFieldRadius: CGFloat = 12
+/// Bottom scroll margin of the root tabs, so content clears the floating bar.
+let kTabBarInset: CGFloat = 104
 
 extension Color {
     init(hex: UInt32, alpha: Double = 1) {
@@ -24,65 +27,92 @@ extension Color {
 struct AppColors: Equatable {
     let bg: Color
     let surface: Color
+    /// Sheets and alerts.
+    let elevated: Color
+    let fill: Color
     let line: Color
-    let track: Color
     let control: Color
     let ink: Color
     let ink2: Color
     let ink3: Color
-
-    /// The accent on top of the background: active tab, threshold, chart line
-    /// past the threshold, "Guardar".
-    let mark: Color
     let btnBg: Color
     let btnInk: Color
-
-    /// The sensor dot. Lime in both themes; it only ever means "the sensor".
-    let dot: Color
-    /// Nil when the dot has no ring (dark theme).
+    /// The chosen part of a segmented control.
+    let segment: Color
+    /// Lines and text of measured data. Never a generic action.
+    let sensor: Color
+    let sensorTint: Color
+    /// Fill only; in the light theme it needs a dark border or ink on top.
+    let lime: Color
+    let red: Color
+    let redTint: Color
+    /// Text on a solid red button.
+    let redInk: Color
+    let amber: Color
+    let amberTint: Color
+    let scrim: Color
+    /// Nil when the sensor dot has no ring (dark theme).
     let dotRing: Color?
-
-    /// Counter background and number once the target is reached.
-    let hitBg: Color
-    let hitInk: Color
-
     let isDark: Bool
 
+    /// Aliases of older names.
+    var track: Color { fill }
+    var mark: Color { sensor }
+    var dot: Color { lime }
+
+    /// Counter once the target is reached: lime in both themes, on purpose.
+    var hitBg: Color { lime }
+    var hitInk: Color { Color(hex: 0x0B0D04) }
+
     static let light = AppColors(
-        bg: Color(hex: 0xF5F6EF),
-        surface: Color(hex: 0xE8EADF),
-        line: Color(hex: 0xD5D8C8),
-        track: Color(hex: 0xC4C8B4),
-        control: Color(hex: 0x767A66),
+        bg: Color(hex: 0xF4F5EF),
+        surface: Color(hex: 0xFFFFFF),
+        elevated: Color(hex: 0xFFFFFF),
+        fill: Color(hex: 0xE7E9DF),
+        line: Color(hex: 0xDCDFD2),
+        control: Color(hex: 0x7E836F),
         ink: Color(hex: 0x0B0D04),
-        ink2: Color(hex: 0x454938),
-        ink3: Color(hex: 0x5F6350),
-        mark: Color(hex: 0x3F6B00),
+        ink2: Color(hex: 0x484C3C),
+        ink3: Color(hex: 0x5F6351),
         btnBg: Color(hex: 0x0B0D04),
-        btnInk: Color(hex: 0xC8FF2E),
-        dot: Color(hex: 0xC8FF2E),
+        btnInk: Color(hex: 0xFFFFFF),
+        segment: Color(hex: 0xFFFFFF),
+        sensor: Color(hex: 0x3F6B00),
+        sensorTint: Color(hex: 0xE4F2C2),
+        lime: Color(hex: 0xC8FF2E),
+        red: Color(hex: 0xB3261E),
+        redTint: Color(hex: 0xFBE4E1),
+        redInk: Color(hex: 0xFFFFFF),
+        amber: Color(hex: 0x8A5200),
+        amberTint: Color(hex: 0xFBECD0),
+        scrim: Color(hex: 0x0B0D04, alpha: 0.4),
         dotRing: Color(hex: 0x0B0D04),
-        hitBg: Color(hex: 0xC8FF2E),
-        hitInk: Color(hex: 0x0B0D04),
         isDark: false
     )
 
     static let dark = AppColors(
         bg: Color(hex: 0x060705),
-        surface: Color(hex: 0x14160F),
-        line: Color(hex: 0x23261C),
-        track: Color(hex: 0x3A3E30),
-        control: Color(hex: 0x5F6352),
+        surface: Color(hex: 0x15170F),
+        elevated: Color(hex: 0x1E2117),
+        fill: Color(hex: 0x26291E),
+        line: Color(hex: 0x2C3024),
+        control: Color(hex: 0x767B68),
         ink: Color(hex: 0xF4F6EC),
-        ink2: Color(hex: 0xA6AA98),
-        ink3: Color(hex: 0x80846F),
-        mark: Color(hex: 0xC8FF2E),
-        btnBg: Color(hex: 0xC8FF2E),
+        ink2: Color(hex: 0xB4B8A6),
+        ink3: Color(hex: 0x969A87),
+        btnBg: Color(hex: 0xF4F6EC),
         btnInk: Color(hex: 0x0B0D04),
-        dot: Color(hex: 0xC8FF2E),
+        segment: Color(hex: 0x3A3E30),
+        sensor: Color(hex: 0xC8FF2E),
+        sensorTint: Color(hex: 0x26310C),
+        lime: Color(hex: 0xC8FF2E),
+        red: Color(hex: 0xFF7A70),
+        redTint: Color(hex: 0x37150F),
+        redInk: Color(hex: 0x0B0D04),
+        amber: Color(hex: 0xFFB547),
+        amberTint: Color(hex: 0x33240A),
+        scrim: Color(hex: 0x000000, alpha: 0.6),
         dotRing: nil,
-        hitBg: Color(hex: 0x060705),
-        hitInk: Color(hex: 0xC8FF2E),
         isDark: true
     )
 }
@@ -101,27 +131,28 @@ extension EnvironmentValues {
 // MARK: - Type
 
 enum TextWeight {
-    case regular, medium, semibold
+    case regular, medium, semibold, bold
 
-    var fontName: String {
+    var fontWeight: Font.Weight {
         switch self {
-        case .regular: "Barlow-Regular"
-        case .medium: "Barlow-Medium"
-        case .semibold: "Barlow-SemiBold"
+        case .regular: .regular
+        case .medium: .medium
+        case .semibold: .semibold
+        case .bold: .bold
         }
     }
 }
 
 extension Font {
-    /// Barlow, the text face.
+    /// The system face (SF), fixed size.
     static func text(_ size: CGFloat, _ weight: TextWeight = .regular) -> Font {
-        .custom(weight.fontName, fixedSize: size)
+        .system(size: size, weight: weight.fontWeight)
     }
 
-    /// Numbers: Barlow Condensed Light with tabular figures so digits do not
-    /// jump around while the count changes.
+    /// Barlow Condensed Medium with tabular figures, so digits do not jump
+    /// while counting. Only for numbers of 32 or more.
     static func number(_ size: CGFloat) -> Font {
-        .custom("BarlowCondensed-Light", fixedSize: size).monospacedDigit()
+        .custom("BarlowCondensed-Medium", fixedSize: size).monospacedDigit()
     }
 }
 

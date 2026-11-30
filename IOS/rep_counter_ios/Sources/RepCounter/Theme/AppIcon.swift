@@ -1,8 +1,6 @@
-// Icons from the style guide: 24 box, 1.75 stroke, round ends, no fill.
-// The lime dot (the sensor) only appears in the three placement icons.
-//
-// The shapes are the same SVG paths the Flutter app uses, parsed into
-// SwiftUI paths, so both apps draw identical icons.
+// Icons: 24 box, 1.75 stroke, round ends, no fill. The lime dot (the sensor)
+// only appears in the three placement icons. The shapes are SVG paths, parsed
+// into SwiftUI paths.
 
 import SwiftUI
 
@@ -11,6 +9,8 @@ private enum IconElement {
     case path(String, filled: Bool = false)
     case circle(CGFloat, CGFloat, CGFloat)
     case rect(CGFloat, CGFloat, CGFloat, CGFloat, rx: CGFloat)
+    /// A small solid circle in the ink color.
+    case disc(CGFloat, CGFloat, CGFloat)
     /// The sensor dot: lime fill, dark ring in the light theme.
     case dot(CGFloat, CGFloat, CGFloat)
 }
@@ -18,13 +18,17 @@ private enum IconElement {
 enum AppIconKind: Hashable {
     case back, forward, plus, minus, close, settings, dragHandle, check, play, pause
     case star, starOutline, arrowUp, arrowDown, edit
+    case more, list, history, trend, book, moon, cloud, sensor, stack, swap, skip
+    case code, search, trash, calendar, share, warning, mapPin, link, stop
+    /// The solid-bar dumbbell of the Ejercicios tab.
+    case dumbbellFill
     // Equipment type.
     case barbell, dumbbell, machine, bodyweight, cable
     // Sensor placement.
     case placementArm, placementBody, placementEquipment
 
     private static let starPath =
-        "M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z"
+        "M12 4l2.4 5.1 5.6.7-4.1 3.8 1.1 5.5L12 16.4 7 19.1l1.1-5.5L4 9.8l5.6-.7z"
     private static let barbellPath = "M2 12h20M4.5 7v10M7.5 9v6M19.5 7v10M16.5 9v6"
 
     fileprivate var elements: [IconElement] {
@@ -35,7 +39,7 @@ enum AppIconKind: Hashable {
         case .minus: [.path("M5 12h14")]
         case .close: [.path("M6 6l12 12M18 6L6 18")]
         case .settings:
-            [.path("M4 8h10M18 8h2M4 16h2M10 16h10"), .circle(16, 8, 2), .circle(8, 16, 2)]
+            [.path("M4 8h8M18 8h2M4 16h2M12 16h8"), .circle(15, 8, 2.6), .circle(9, 16, 2.6)]
         case .dragHandle: [.path("M5 9h14M5 15h14")]
         case .check: [.path("M5 12.5l4.5 4.5L19 7.5")]
         case .play: [.path("M9 6.5v11l9-5.5z", filled: true)]
@@ -44,7 +48,31 @@ enum AppIconKind: Hashable {
         case .starOutline: [.path(Self.starPath)]
         case .arrowUp: [.path("M12 19V5M6 11l6-6 6 6")]
         case .arrowDown: [.path("M12 5v14M6 13l6 6 6-6")]
-        case .edit: [.path("M4 20h4L19 9l-4-4L4 16z"), .path("M13.5 6.5l4 4")]
+        case .edit: [.path("M4.5 19.5l1-4L16 5l3 3L8.5 18.5z")]
+        case .more: [.disc(6, 12, 1.4), .disc(12, 12, 1.4), .disc(18, 12, 1.4)]
+        case .list:
+            [.path("M10 6h10M10 12h10M10 18h10M4 6.2l1 1 2-2.2M4 12.2l1 1 2-2.2M4 18.2l1 1 2-2.2")]
+        case .history: [.circle(12, 12, 8.5), .path("M12 7v5l3.5 2")]
+        case .trend: [.path("M3 17l6-6 4 4 8-8M16 7h5v5")]
+        case .book:
+            [.path("M5 5.5c3-1 5-.5 7 1 2-1.5 4-2 7-1v13c-3-1-5-.5-7 1-2-1.5-4-2-7-1zM12 6.5v13")]
+        case .moon: [.path("M19 14.5A8 8 0 0 1 9.5 5a7.5 7.5 0 1 0 9.5 9.5z")]
+        case .cloud: [.path("M7 18h10a4 4 0 0 0 .5-8A6 6 0 0 0 6 11a3.5 3.5 0 0 0 1 7z")]
+        case .sensor: [.rect(5, 7, 14, 10, rx: 3), .disc(12, 12, 1.25)]
+        case .stack: [.path("M7 3.5v17M17 3.5v17M7 9h10v3H7zM7 12.5h10v3H7zM7 16h10v3H7z")]
+        case .swap: [.path("M5 8h13l-3.5-3.5M19 16H6l3.5 3.5")]
+        case .skip: [.path("M6 5.5l9.5 6.5L6 18.5zM18.5 5.5v13")]
+        case .code: [.path("M8.5 7L4 12l4.5 5M15.5 7L20 12l-4.5 5")]
+        case .search: [.circle(11, 11, 6.5), .path("M16 16l4.5 4.5")]
+        case .trash: [.path("M5 7h14M9 7V4.5h6V7M7 7l.8 12.5h8.4L17 7")]
+        case .calendar: [.rect(4, 6, 16, 14, rx: 3), .path("M4 10.5h16M8.5 3.5V7M15.5 3.5V7")]
+        case .share: [.path("M12 15V4M8 7.5L12 4l4 3.5M6 11v8.5h12V11")]
+        case .warning: [.path("M12 4.5l8.5 15h-17zM12 10v4"), .disc(12, 16.8, 1.1)]
+        case .link: [.path("M10 14l4-4M9 9H7.5a3.5 3.5 0 0 0 0 7H9M15 9h1.5a3.5 3.5 0 0 1 0 7H15")]
+        case .stop: [.circle(12, 12, 8.5), .path("M6 18L18 6")]
+        case .mapPin:
+            [.path("M12 20.5c-4-4.3-6-7.5-6-10.5a6 6 0 0 1 12 0c0 3-2 6.2-6 10.5z"), .circle(12, 10, 2.2)]
+        case .dumbbellFill: [.path("M3 10v4M6.5 7v10M17.5 7v10M21 10v4M6.5 12h11")]
         case .barbell: [.path(Self.barbellPath)]
         case .dumbbell:
             [.path("M9 12h6"), .rect(4.5, 7.5, 4.5, 9, rx: 1.25), .rect(15, 7.5, 4.5, 9, rx: 1.25)]
@@ -98,6 +126,9 @@ struct AppIcon: View {
                 case .rect(let x, let y, let w, let h, let rx):
                     let path = Path(roundedRect: CGRect(x: x, y: y, width: w, height: h), cornerRadius: rx)
                     ctx.stroke(path, with: .color(ink), style: stroke)
+                case .disc(let cx, let cy, let r):
+                    let path = Path(ellipseIn: CGRect(x: cx - r, y: cy - r, width: 2 * r, height: 2 * r))
+                    ctx.fill(path, with: .color(ink))
                 case .dot(let cx, let cy, let r):
                     let path = Path(ellipseIn: CGRect(x: cx - r, y: cy - r, width: 2 * r, height: 2 * r))
                     ctx.fill(path, with: .color(colors.dot))
@@ -112,7 +143,7 @@ struct AppIcon: View {
     }
 }
 
-/// Minimal SVG path parser: the commands the icons use (M L H V A Z, both
+/// Minimal SVG path parser: the commands the icons use (M L H V C A Z, both
 /// absolute and relative).
 enum SVGPath {
     private static var cache: [String: Path] = [:]
@@ -211,6 +242,13 @@ enum SVGPath {
                 let y = next()
                 current.y = relative ? current.y + y : y
                 path.addLine(to: current)
+            case "C", "c":
+                let x1 = next(), y1 = next(), x2 = next(), y2 = next(), x = next(), y = next()
+                let o = relative ? current : .zero
+                let end = CGPoint(x: o.x + x, y: o.y + y)
+                path.addCurve(to: end, control1: CGPoint(x: o.x + x1, y: o.y + y1),
+                              control2: CGPoint(x: o.x + x2, y: o.y + y2))
+                current = end
             case "A", "a":
                 let rx = next(), ry = next()
                 _ = next() // rotation; the icons only use circular arcs

@@ -5,40 +5,21 @@
 import SwiftUI
 
 struct RoutineLibraryScreen: View {
-    @Environment(\.colors) private var c
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             BackHeader()
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Biblioteca")
-                        .font(.text(36, .medium))
-                        .foregroundStyle(c.ink)
-                    Spacer().frame(height: 6)
-                    Text("Programas conocidos para copiar a tus rutinas. Después los puedes editar como quieras.")
-                        .font(.text(16))
-                        .foregroundStyle(c.ink2)
-                    Spacer().frame(height: 12)
-                    ForEach(routineLibrary) { program in
-                        Pressable(action: { Router.shared.push(.libraryProgram(program.id)) },
-                                  label: "\(program.name), \(program.level.rawValue), \(program.daysPerWeek)") {
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(program.name)
-                                        .font(.text(22, .medium))
-                                        .foregroundStyle(c.ink)
-                                        .lineLimit(1)
-                                    Text("\(program.level.rawValue) · \(program.daysPerWeek) · "
-                                        + "\(program.days.count) \(plural(program.days.count, "rutina", "rutinas"))")
-                                        .font(.text(15))
-                                        .foregroundStyle(c.ink2)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                AppIcon(.forward, size: 20, color: c.ink3)
-                            }
-                            .frame(height: 88)
-                            .bottomRule(c.line)
+                VStack(alignment: .leading, spacing: 20) {
+                    ScreenTitle("Biblioteca", subtitle: "Programas conocidos para copiar a tus rutinas. "
+                        + "Después los puedes editar como quieras.")
+                    ListCard {
+                        ForEach(routineLibrary) { program in
+                            if program.id != routineLibrary.first?.id { RowDivider() }
+                            ListRow(program.name,
+                                    subtitle: "\(program.level.rawValue) · \(program.daysPerWeek) · "
+                                        + "\(program.days.count) \(plural(program.days.count, "rutina", "rutinas"))",
+                                    semibold: true, chevron: true,
+                                    action: { Router.shared.push(.libraryProgram(program.id)) })
                         }
                     }
                 }
@@ -72,28 +53,27 @@ struct LibraryProgramScreen: View {
             VStack(spacing: 0) {
                 BackHeader()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(program.name)
-                            .font(.text(36, .medium))
-                            .foregroundStyle(c.ink)
-                        Spacer().frame(height: 6)
-                        Text("\(program.level.rawValue) · \(program.daysPerWeek)")
-                            .font(.text(16))
-                            .foregroundStyle(c.ink2)
-                        Spacer().frame(height: 16)
-                        Text(program.summary)
-                            .font(.text(16))
-                            .foregroundStyle(c.ink)
+                    VStack(alignment: .leading, spacing: 32) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ScreenTitle(program.name, subtitle: "\(program.level.rawValue) · \(program.daysPerWeek)", size: 28)
+                            Text(program.summary)
+                                .font(.text(15))
+                                .foregroundStyle(c.ink2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         ForEach(program.days) { day in
                             DayBlock(program: program, day: day) { add([day], of: program) }
                         }
                     }
                     .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 24, trailing: kGutter))
                 }
-                PrimaryButton(program.days.count == 1
-                    ? "Agregar a mis rutinas"
-                    : "Agregar las \(program.days.count) rutinas") { add(program.days, of: program) }
-                    .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 32, trailing: kGutter))
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    BottomAction {
+                        PrimaryButton(program.days.count == 1
+                            ? "Agregar a mis rutinas"
+                            : "Agregar las \(program.days.count) rutinas") { add(program.days, of: program) }
+                    }
+                }
             }
         } else {
             Color.clear
@@ -113,42 +93,26 @@ private struct DayBlock: View {
     var body: some View {
         let routine = program.routine(day, known: { repo.exercise($0) != nil })
         let positions = routinePositions(routine.items)
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(day.name).font(.text(22, .semibold)).foregroundStyle(c.ink)
-                    Text(routineSubtitle(routine)).font(.text(14)).foregroundStyle(c.ink2)
+                    Text(routineSubtitle(routine)).font(.text(13)).foregroundStyle(c.ink2)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if program.days.count > 1 {
                     SmallButton("Agregar solo esta", action: onAdd)
                 }
             }
-            .padding(.bottom, 8)
-            ForEach(Array(routine.items.enumerated()), id: \.offset) { i, item in
-                let letter = positions[i].letter
-                VStack(alignment: .leading, spacing: 2) {
-                    if let letter { AppLabel("Biserie · \(letter)", color: c.ink2, size: 11) }
-                    Text(repo.exercise(item.exerciseId)?.name ?? item.exerciseId)
-                        .font(.text(17, .medium))
-                        .foregroundStyle(c.ink)
-                        .lineLimit(1)
-                    let alternatives = item.alternativeIds.compactMap { repo.exercise($0)?.name }
-                    if !alternatives.isEmpty {
-                        Text("o " + alternatives.joined(separator: ", "))
-                            .font(.text(14))
-                            .foregroundStyle(c.ink3)
-                            .lineLimit(1)
-                    }
-                    Text("\(item.sets) × \(item.reps)" + routineRestText(item, letter: letter))
-                        .font(.text(14))
-                        .foregroundStyle(c.ink2)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 10)
-                .topRule(c.line)
+            RoutinePlan(items: routine.items, dividerInset: 16) { i in
+                let item = routine.items[i]
+                let alternatives = item.alternativeIds.compactMap { repo.exercise($0)?.name }
+                RoutinePlanRow(position: positions[i], showsNumber: false,
+                               name: repo.exercise(item.exerciseId)?.name ?? item.exerciseId,
+                               line: "\(item.sets) × \(item.reps)"
+                                   + routineRestText(item, letter: positions[i].letter),
+                               alternatives: alternatives.isEmpty ? [] : [alternatives.joined(separator: ", ")])
             }
         }
-        .padding(.top, 32)
     }
 }

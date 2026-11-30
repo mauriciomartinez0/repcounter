@@ -12,7 +12,8 @@ struct DevPanelScreen: View {
             let sure = await confirm(
                 title: "¿Borrar todas las capturas?",
                 message: "Se borran de este teléfono. Si ya las copiaste a la computadora, allá se quedan.",
-                confirmLabel: "Borrar todas"
+                confirmLabel: "Borrar todas",
+                destructive: true
             )
             if sure { store.deleteAll() }
         }
@@ -26,50 +27,47 @@ struct DevPanelScreen: View {
             BackHeader()
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Spacer().frame(height: 8)
-                    Text("Panel desarrollador")
-                        .font(.text(36, .medium))
-                        .foregroundStyle(c.ink)
+                    ScreenTitle("Panel desarrollador", size: 28)
                     Spacer().frame(height: 8)
                     Text("Con el modo desarrollador, cada serie se graba: el acelerómetro tal cual, lo que "
                         + "mandó la placa y lo que contó. Al terminarla, la app te pregunta cuántas hiciste "
                         + "de verdad.")
-                        .font(.text(15))
+                        .font(.text(13))
                         .foregroundStyle(c.ink2)
                     Spacer().frame(height: 8)
                     Text("Para analizarlas en la computadora, conecta el iPhone por USB y corre "
                         + "rep_counter_ble/dev/pull_captures.sh.")
-                        .font(.text(14))
+                        .font(.text(13))
                         .foregroundStyle(c.ink3)
-                    Spacer().frame(height: 24)
-                    StatPair {
-                        StatCell(label: "Capturas") {
-                            NumberWithUnit(value: "\(captures.count)", unit: nil)
-                        }
-                    } right: {
-                        StatCell(label: "Conteo exacto") {
-                            NumberWithUnit(value: judged.isEmpty ? "—" : "\(exact)/\(judged.count)", unit: nil)
-                        }
+                    Spacer().frame(height: 16)
+                    HStack(spacing: 12) {
+                        StatTile(label: "Capturas", value: "\(captures.count)")
+                        StatTile(label: "Conteo exacto", value: judged.isEmpty ? "—" : "\(exact) / \(judged.count)")
                     }
-                    Spacer().frame(height: 24)
+                    Spacer().frame(height: 20)
                     if captures.isEmpty {
-                        Text("Todavía no hay capturas. Activa el modo desarrollador y haz una serie.")
-                            .font(.text(16))
-                            .foregroundStyle(c.ink2)
-                    }
-                    ForEach(captures) { capture in
-                        Pressable(action: { Router.shared.push(.devCapture(capture.id)) },
-                                  label: "Abrir la captura de \(capture.exerciseName)") {
-                            DevCaptureRow(capture: capture)
+                        NoteBox("Todavía no hay capturas. Activa el modo desarrollador y haz una serie.")
+                    } else {
+                        ListCard {
+                            ForEach(Array(captures.enumerated()), id: \.element.id) { index, capture in
+                                if index > 0 { RowDivider() }
+                                Pressable(action: { Router.shared.push(.devCapture(capture.id)) },
+                                          label: "Abrir la captura de \(capture.exerciseName)") {
+                                    DevCaptureRow(capture: capture)
+                                }
+                                .accessibilityValue(DevCaptureRow.reps(capture))
+                            }
                         }
-                    }
-                    if !captures.isEmpty {
-                        Spacer().frame(height: 24)
-                        TextAction(label: "Borrar todas", action: deleteAll)
-                            .frame(maxWidth: .infinity)
                     }
                 }
-                .padding(EdgeInsets(top: 0, leading: kGutter, bottom: 32, trailing: kGutter))
+                .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 24, trailing: kGutter))
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !captures.isEmpty {
+                    DestructiveButton("Borrar todas", action: deleteAll)
+                        .padding(EdgeInsets(top: 12, leading: kGutter, bottom: 12, trailing: kGutter))
+                        .background(c.bg.ignoresSafeArea())
+                }
             }
         }
         .onAppear { store.reload() }
@@ -80,28 +78,34 @@ private struct DevCaptureRow: View {
     let capture: DevCapture
     @Environment(\.colors) private var c
 
+    static func reps(_ capture: DevCapture) -> String {
+        if let truth = capture.trueReps { return "placa \(capture.liveReps) · real \(truth)" }
+        return "placa \(capture.liveReps)"
+    }
+
     var body: some View {
-        let truth = capture.trueReps
-        let off = truth.map { $0 != capture.recordedReps } ?? false
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
+        let off = capture.trueReps.map { $0 != capture.recordedReps } ?? false
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text("\(capture.exerciseName) · serie \(capture.setNumber)")
-                    .font(.text(17, .medium))
+                    .font(.text(17))
                     .foregroundStyle(c.ink)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text(truth == nil ? "placa \(capture.liveReps)" : "placa \(capture.liveReps) · real \(truth!)")
-                    .font(.text(15, off ? .semibold : .regular))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text("\(formatDay(capture.createdAt)), \(devClock(capture.createdAt)) · \(Int(capture.duration)) s · "
+                    + (capture.rawSamples > 0 ? "\(capture.rawSamples) lecturas" : "sin datos crudos"))
+                    .font(.text(13))
+                    .foregroundStyle(c.ink2)
+                    .multilineTextAlignment(.leading)
+                Text(Self.reps(capture))
+                    .font(.text(13, off ? .semibold : .regular))
                     .foregroundStyle(off ? c.ink : c.ink2)
             }
-            Text("\(formatDay(capture.createdAt)), \(devClock(capture.createdAt)) · \(Int(capture.duration)) s · "
-                + (capture.rawSamples > 0 ? "\(capture.rawSamples) lecturas" : "sin datos crudos"))
-                .font(.text(14))
-                .foregroundStyle(c.ink3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            AppIcon(.forward, size: 16, color: c.ink3, strokeWidth: 3)
         }
+        .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .bottomRule(c.line)
     }
 }
 
@@ -118,7 +122,7 @@ struct DevCaptureScreen: View {
     private func delete() {
         Task {
             let sure = await confirm(title: "¿Borrar esta captura?", message: "Se borra de este teléfono.",
-                                     confirmLabel: "Borrar")
+                                     confirmLabel: "Borrar", destructive: true)
             guard sure else { return }
             DevCaptureStore.shared.delete(captureId)
             Router.shared.pop()
@@ -132,14 +136,23 @@ struct DevCaptureScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            BackHeader {
+            // Two text actions leave no room for the sensor badge on 375 pt.
+            HStack(spacing: 16) {
+                RoundButton(.back, label: "Volver", background: c.surface) { Router.shared.pop() }
+                Spacer(minLength: 0)
                 ShareLink(item: DevCaptureStore.file(captureId)) {
-                    Text("Compartir").font(.text(15, .semibold)).foregroundStyle(c.ink)
-                        .padding(.horizontal, 12).frame(height: 44)
+                    Text("Compartir")
+                        .font(.text(15, .semibold))
+                        .foregroundStyle(c.ink)
+                        .padding(.horizontal, 16)
+                        .frame(height: 44)
+                        .background(c.fill, in: RoundedRectangle(cornerRadius: 14))
                 }
-                TextAction(label: "Borrar", size: 15, action: delete)
-                    .padding(.trailing, 12)
+                .buttonStyle(PressableStyle())
+                TextAction(label: "Borrar", color: c.red, weight: .semibold, size: 15, action: delete)
             }
+            .padding(.horizontal, kGutter)
+            .frame(height: 44)
             if let capture {
                 ScrollView { DevCaptureDetail(capture: capture, onTruth: setTruth) }
             } else {
@@ -197,87 +210,109 @@ private struct DevCaptureDetail: View {
     var body: some View {
         let stack = profileFollowsHeight(capture.firmwareProfile)
         VStack(alignment: .leading, spacing: 0) {
-            Spacer().frame(height: 8)
             Text(capture.exerciseName)
-                .font(.text(30, .medium))
+                .font(.text(28, .bold))
                 .foregroundStyle(c.ink)
-            Spacer().frame(height: 4)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            Spacer().frame(height: 2)
             Text("Serie \(capture.setNumber) · \(formatDay(capture.createdAt)), \(devClock(capture.createdAt))")
-                .font(.text(16))
+                .font(.text(15))
                 .foregroundStyle(c.ink2)
-            Spacer().frame(height: 24)
-            StatPair {
-                StatCell(label: "Contó la placa") {
-                    NumberWithUnit(value: "\(capture.liveReps)", unit: nil)
-                }
-            } right: {
-                StatCell(label: "Análisis al cerrar") {
-                    NumberWithUnit(value: capture.analysisFound.map(String.init) ?? "—", unit: nil)
-                }
+            Spacer().frame(height: 14)
+            HStack(spacing: 12) {
+                StatTile(label: "Contó la placa", value: "\(capture.liveReps)")
+                StatTile(label: "Análisis al cerrar", value: capture.analysisFound.map(String.init) ?? "—")
             }
-            Spacer().frame(height: 20)
-            HStack {
+            Spacer().frame(height: 12)
+            HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    AppLabel("Las que hiciste de verdad")
+                    Text("Las que hiciste de verdad")
+                        .font(.text(15, .semibold))
+                        .foregroundStyle(c.ink)
                     Text("Se guardaron \(capture.recordedReps) en el historial.")
                         .font(.text(13))
-                        .foregroundStyle(c.ink3)
+                        .foregroundStyle(c.ink2)
                 }
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 CountStepper(value: capture.trueReps ?? capture.recordedReps, compact: true, onChanged: onTruth)
             }
-            Spacer().frame(height: 28)
+            .card()
+            Spacer().frame(height: 12)
             DevSeriesChart(title: "Aceleración: |a| − 1 g", unit: "mg", points: magnitude,
                            duration: capture.duration, marks: reps,
                            empty: "Sin datos crudos: la placa no los mandó (firmware sin modo desarrollador).")
-            Spacer().frame(height: 24)
+            Spacer().frame(height: 8)
             DevSeriesChart(title: stack ? "Velocidad que calculó la placa" : "Ángulo que calculó la placa",
                            unit: stack ? "cm/s" : "°", points: value, duration: capture.duration, marks: reps,
                            zeroLine: stack)
             if stack {
-                Spacer().frame(height: 24)
+                Spacer().frame(height: 8)
                 DevSeriesChart(title: "Altura (integral de esa velocidad, sin corregir)", unit: "cm",
                                points: height, duration: capture.duration, marks: reps)
             }
-            Spacer().frame(height: 24)
+            Spacer().frame(height: 8)
             DevSeriesChart(title: "Conteo de la placa", unit: "", points: count, duration: capture.duration,
                            marks: reps, step: true)
-            Spacer().frame(height: 28)
-            AppLabel("Datos")
-            Spacer().frame(height: 4)
-            detail("Duración", "\(String(format: "%.1f", capture.duration)) s")
-            detail("Perfil del firmware", "\(capture.firmwareProfile)" + (capture.firmwareProfile == kStackProfile ? " (altura)"
-                : capture.firmwareProfile == kBarFromTopProfile ? " (altura, desde arriba)" : ""))
-            detail("Sensibilidad", "\(capture.sensitivity) %")
-            detail("Objetivo", capture.targetReps.map(String.init) ?? "—")
-            detail("Lecturas crudas", "\(capture.rawSamples)")
-            detail("Paquetes perdidos", capture.rawPackets == 0 ? "—"
-                   : "\(capture.rawLostPackets) de \(capture.rawPackets + capture.rawLostPackets)")
-            detail("Paquetes de estado", "\(capture.states.count)")
-            Spacer().frame(height: 28)
-            AppLabel("Eventos")
+            Spacer().frame(height: 24)
+            SectionTitle("Datos")
             Spacer().frame(height: 8)
-            ForEach(Array(capture.events.enumerated()), id: \.offset) { _, e in
-                HStack {
-                    Text(String(format: "%6.2f s", e.0)).font(.text(14)).foregroundStyle(c.ink3)
-                        .frame(width: 80, alignment: .leading)
-                    Text(Self.eventLabel(e.1, e.2)).font(.text(14)).foregroundStyle(c.ink)
-                    Spacer()
+            ListCard {
+                detail("Duración", "\(formatNumber(capture.duration, decimals: 1)) s")
+                RowDivider()
+                detail("Perfil del firmware", "\(capture.firmwareProfile)"
+                    + (capture.firmwareProfile == kStackProfile ? " (altura)"
+                        : capture.firmwareProfile == kBarFromTopProfile ? " (altura, desde arriba)" : ""))
+                RowDivider()
+                detail("Sensibilidad", "\(capture.sensitivity) %")
+                RowDivider()
+                detail("Objetivo", capture.targetReps.map(String.init) ?? "—")
+                RowDivider()
+                detail("Lecturas crudas", "\(capture.rawSamples)")
+                RowDivider()
+                detail("Paquetes perdidos", capture.rawPackets == 0 ? "—"
+                       : "\(capture.rawLostPackets) de \(capture.rawPackets + capture.rawLostPackets)")
+                RowDivider()
+                detail("Paquetes de estado", "\(capture.states.count)")
+            }
+            Spacer().frame(height: 24)
+            SectionTitle("Eventos")
+            Spacer().frame(height: 8)
+            ListCard {
+                ForEach(Array(capture.events.enumerated()), id: \.offset) { _, e in
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text(String(format: "%6.2f s", e.0))
+                            .font(.text(13).monospacedDigit())
+                            .foregroundStyle(c.ink3)
+                            .frame(width: 72, alignment: .leading)
+                        Text(Self.eventLabel(e.1, e.2))
+                            .font(.text(15))
+                            .foregroundStyle(c.ink)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
                 }
-                .padding(.vertical, 3)
+                .padding(.vertical, 2)
             }
         }
-        .padding(EdgeInsets(top: 0, leading: kGutter, bottom: 32, trailing: kGutter))
+        .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 32, trailing: kGutter))
     }
 
     private func detail(_ label: String, _ value: String) -> some View {
-        HStack {
-            Text(label).font(.text(15)).foregroundStyle(c.ink2)
-            Spacer()
-            Text(value).font(.text(15, .medium)).foregroundStyle(c.ink)
+        HStack(spacing: 12) {
+            Text(label).font(.text(17)).foregroundStyle(c.ink)
+            Text(value)
+                .font(.text(17))
+                .foregroundStyle(c.ink2)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .frame(height: 40)
-        .bottomRule(c.line)
+        .padding(.horizontal, 16)
+        .frame(minHeight: 52)
+        .accessibilityElement(children: .combine)
     }
 
     private static func eventLabel(_ name: String, _ v: Double) -> String {
@@ -299,7 +334,8 @@ private struct DevCaptureDetail: View {
 }
 
 /// One signal over the time of the capture: rules at its range with the
-/// values, one ink line, and a lime tick where the board counted a rep.
+/// values, one sensor-colored line, and a dashed tick where the board counted
+/// a rep.
 struct DevSeriesChart: View {
     let title: String
     let unit: String
@@ -323,13 +359,15 @@ struct DevSeriesChart: View {
         let hi = Swift.max(lo + 1e-6, values.max() ?? 1)
         let span = Swift.max(duration, points.last?.0 ?? 0, 0.001)
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                AppLabel(title, color: c.ink2, size: 11)
-                Spacer()
-                if !points.isEmpty { Text(format(hi)).font(.text(11)).foregroundStyle(c.ink2) }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title)
+                    .font(.text(12, .semibold))
+                    .foregroundStyle(c.ink2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !points.isEmpty { Text(format(hi)).font(.text(12, .medium)).foregroundStyle(c.ink3) }
             }
             if points.isEmpty {
-                Text(empty).font(.text(14)).foregroundStyle(c.ink3)
+                Text(empty).font(.text(13)).foregroundStyle(c.ink2)
                     .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
             } else {
                 Canvas { ctx, size in draw(ctx, size, lo: lo, hi: hi, span: span) }
@@ -341,10 +379,11 @@ struct DevSeriesChart: View {
                     Spacer()
                     Text(String(format: "%.0f s", span))
                 }
-                .font(.text(11))
-                .foregroundStyle(c.ink2)
+                .font(.text(12, .medium))
+                .foregroundStyle(c.ink3)
             }
         }
+        .card(12)
     }
 
     private func draw(_ ctx: GraphicsContext, _ size: CGSize, lo: Double, hi: Double, span: Double) {
@@ -359,13 +398,13 @@ struct DevSeriesChart: View {
             rules.move(to: CGPoint(x: 0, y: y(0)))
             rules.addLine(to: CGPoint(x: size.width, y: y(0)))
         }
-        ctx.stroke(rules, with: .color(c.line), lineWidth: 1)
+        ctx.stroke(rules, with: .color(c.line), lineWidth: 0.5)
         var ticks = Path()
         for t in marks {
             ticks.move(to: CGPoint(x: x(t), y: 0))
             ticks.addLine(to: CGPoint(x: x(t), y: size.height))
         }
-        ctx.stroke(ticks, with: .color(c.mark.opacity(0.7)), lineWidth: 1.5)
+        ctx.stroke(ticks, with: .color(c.ink3), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
 
         // About two points per pixel: a minute of raw readings is 6000.
         let stride = Swift.max(1, points.count / Swift.max(1, Int(size.width) * 2))
@@ -381,6 +420,6 @@ struct DevSeriesChart: View {
             }
             previous = p
         }
-        ctx.stroke(path, with: .color(c.ink), style: StrokeStyle(lineWidth: 1.25, lineJoin: .round))
+        ctx.stroke(path, with: .color(c.sensor), style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
     }
 }
