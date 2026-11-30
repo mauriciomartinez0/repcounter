@@ -158,6 +158,8 @@ class RoutineItem(Model):
     # Ejercicios que pueden hacerse en lugar de `exercise_id`, con el mismo
     # plan. Un teléfono con una versión anterior no lo manda y queda vacío.
     alternative_ids: Annotated[list[ExerciseId], Field(max_length=10)] = []
+    # Biserie: dos ítems contiguos con el mismo número. Null si va solo.
+    superset_group: Annotated[int, Field(ge=1, le=50)] | None = None
 
     @model_validator(mode="after")
     def _alternatives_are_distinct(self) -> "RoutineItem":
@@ -173,6 +175,20 @@ class RoutineIn(Model):
     # Cuándo editó el usuario en el teléfono. Si el servidor ya tiene una
     # edición posterior, gana esa.
     edited_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def _supersets_are_pairs(self) -> "RoutineIn":
+        # Un grupo que no sea exactamente dos ítems contiguos se deshace en
+        # vez de rechazar la rutina: un 422 la sacaría de la cola del teléfono.
+        groups: dict[int, list[int]] = {}
+        for pos, item in enumerate(self.items):
+            if item.superset_group is not None:
+                groups.setdefault(item.superset_group, []).append(pos)
+        for positions in groups.values():
+            if len(positions) != 2 or positions[1] != positions[0] + 1:
+                for pos in positions:
+                    self.items[pos].superset_group = None
+        return self
 
 
 class Routine(Model):

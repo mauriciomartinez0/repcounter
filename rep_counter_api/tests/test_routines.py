@@ -1,6 +1,8 @@
 import uuid
 from datetime import timedelta
 
+import pytest
+
 from tests.conftest import auth, make_routine, now, register
 
 
@@ -17,7 +19,7 @@ def test_put_creates_and_replay_is_harmless(client, user):
     assert len(routines) == 1
     assert routines[0]["items"][0] == {
         "exerciseId": "bench-press", "sets": 4, "reps": 8, "weightKg": 60.0, "restSeconds": 120,
-        "alternativeIds": [],
+        "alternativeIds": [], "supersetGroup": None,
     }
 
 
@@ -40,6 +42,75 @@ def test_items_keep_their_alternatives(client, user):
     r = client.put(f"/routines/{rid}", headers=user, json=bad)
     assert r.status_code == 422
     assert r.json()["error"]["exerciseIds"] == ["no-existe"]
+
+
+def superset_item(group=None, sets=3, exercise="bench-press", **extra) -> dict:
+    return {"exerciseId": exercise, "sets": sets, "reps": 8, "restSeconds": 60, "supersetGroup": group, **extra}
+
+
+def groups(routine: dict) -> list:
+    return [i["supersetGroup"] for i in routine["items"]]
+
+
+def test_supersets_round_trip(client, user):
+    rid = str(uuid.uuid4())
+    # Series desiguales: 4 y 2. Los números no tienen que ser consecutivos.
+    body = make_routine(items=[
+        superset_item(50, sets=4),
+        superset_item(50, sets=2, exercise="db-bench-press"),
+        superset_item(),
+        superset_item(1),
+        superset_item(1),
+    ])
+    expected = [50, 50, None, 1, 1]
+    cursor = client.get("/routines", headers=user).json()["serverTime"]
+    r = client.put(f"/routines/{rid}", headers=user, json=body)
+    assert r.status_code == 200, r.text
+    saved = r.json()["routine"]
+    assert groups(saved) == expected
+    assert [i["sets"] for i in saved["items"]] == [4, 2, 3, 3, 3]
+
+    assert client.get(f"/routines/{rid}", headers=user).json() == saved
+    assert client.get("/routines", headers=user).json()["routines"] == [saved]
+    changed = client.get("/routines", headers=user, params={"since": cursor}).json()["routines"]
+    assert changed == [saved]
+
+    # Volver a guardar sin el campo separa la biserie, sin heurísticas.
+    for item in body["items"]:
+        del item["supersetGroup"]
+    r = client.put(f"/routines/{rid}", headers=user, json={**body, "editedAt": now().isoformat()})
+    assert groups(r.json()["routine"]) == [None] * 5
+
+
+@pytest.mark.parametrize(
+    ("sent", "stored"),
+    [
+        ([1], [None]),
+        ([1, 1, 1], [None, None, None]),
+        ([1, None, 1], [None, None, None]),
+        ([1, 2, 1], [None, None, None]),
+        # Dos parejas con el mismo número son un grupo de cuatro.
+        ([1, 1, None, 1, 1], [None] * 5),
+        # Un grupo inválido no afecta a los demás.
+        ([1, 2, 2, 3], [None, 2, 2, None]),
+    ],
+)
+def test_groups_that_are_not_adjacent_pairs_are_dissolved(client, user, sent, stored):
+    rid = str(uuid.uuid4())
+    r = client.put(
+        f"/routines/{rid}", headers=user, json=make_routine(items=[superset_item(g) for g in sent])
+    )
+    assert r.status_code == 200, r.text
+    assert groups(r.json()["routine"]) == stored
+    assert groups(client.get(f"/routines/{rid}", headers=user).json()) == stored
+
+
+@pytest.mark.parametrize("group", [0, 51, -1])
+def test_superset_group_out_of_range_is_rejected(client, user, group):
+    rid = str(uuid.uuid4())
+    body = make_routine(items=[superset_item(group), superset_item(group)])
+    assert client.put(f"/routines/{rid}", headers=user, json=body).status_code == 422
+    assert client.get(f"/routines/{rid}", headers=user).status_code == 404
 
 
 def test_latest_edit_wins_between_phones(client, user):

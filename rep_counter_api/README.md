@@ -107,6 +107,18 @@ Qué hacer con cada respuesta:
 | `401` | renovar con `POST /auth/refresh` y reintentar |
 | sin red, timeout, `5xx` | dejar en la cola y reintentar más tarde |
 
+## Biseries
+
+Cada ítem de una rutina lleva `supersetGroup` (entero de 1 a 50, o `null`). Dos
+ítems contiguos con el mismo número forman una biserie; pueden tener distinta
+cantidad de series. Al guardar, un grupo que no sea exactamente dos ítems
+contiguos se deshace (queda en `null`) sin rechazar la rutina; un número fuera
+de rango responde `422`. Si el campo no llega, se toma como `null`: guardar una
+rutina desde una versión de la app que no lo conoce quita sus biseries.
+
+Las sesiones no cambian: guardan las series en el orden en que se hicieron
+(A1, B1, A2, B2).
+
 ## Cuenta y tokens
 
 - `accessToken`: JWT de 15 minutos, en `Authorization: Bearer ...`.

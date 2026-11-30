@@ -29,6 +29,33 @@ def test_retry_after_lost_response_does_not_duplicate(client, user):
     assert count_rows(session["id"]) == (1, 2)
 
 
+def test_superset_sets_keep_their_interleaved_order(client, user):
+    start = now() - timedelta(hours=1)
+    plan = [
+        ("bench-press", 1, 10, 60),
+        ("db-bench-press", 1, 12, 20),
+        ("bench-press", 2, 8, 60),
+        ("db-bench-press", 2, 10, 20),
+    ]
+    sets = [
+        {
+            "exerciseId": exercise, "setNumber": number, "reps": reps, "weightKg": kg,
+            "completedAt": (start + timedelta(minutes=n)).isoformat(),
+        }
+        for n, (exercise, number, reps, kg) in enumerate(plan, start=1)
+    ]
+    session = make_session(start=start, sets=sets)
+
+    def check(saved):
+        assert [(s["exerciseId"], s["setNumber"], s["reps"], s["weightKg"]) for s in saved["sets"]] == plan
+        assert saved["volumeKg"] == 10 * 60 + 12 * 20 + 8 * 60 + 10 * 20
+
+    r = client.post("/sessions", headers=user, json=session)
+    assert r.status_code == 201, r.text
+    check(r.json()["session"])
+    check(client.get("/sessions", headers=user).json()["sessions"][0])
+
+
 def test_simultaneous_retries_store_once(client, user):
     session = make_session()
     with ThreadPoolExecutor(max_workers=4) as pool:

@@ -36,7 +36,8 @@ async def _load(conn: AsyncConnection, where: str, params: tuple) -> list[Routin
                  json_agg(json_build_object(
                    'exerciseId', i.exercise_id, 'sets', i.sets, 'reps', i.reps,
                    'weightKg', i.weight_kg, 'restSeconds', i.rest_seconds,
-                   'alternativeIds', i.alternative_ids)
+                   'alternativeIds', i.alternative_ids,
+                   'supersetGroup', i.superset_group)
                    ORDER BY i.position) FILTER (WHERE i.routine_id IS NOT NULL),
                  '[]') AS items
           FROM routines r
@@ -138,12 +139,12 @@ async def put_routine(
                 """
                 INSERT INTO routine_items
                   (routine_id, position, exercise_id, sets, reps, weight_kg, rest_seconds,
-                   alternative_ids)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                   alternative_ids, superset_group)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 [
                     (routine_id, pos, i.exercise_id, i.sets, i.reps, i.weight_kg, i.rest_seconds,
-                     i.alternative_ids)
+                     i.alternative_ids, i.superset_group)
                     for pos, i in enumerate(body.items, start=1)
                 ],
             )
