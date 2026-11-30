@@ -6,10 +6,38 @@ func routineSubtitle(_ routine: Routine) -> String {
 }
 
 /// "4 × 8 · 60 kg · descanso 2:00".
-func routineItemLine(_ item: RoutineItem) -> String {
+func routineItemLine(_ item: RoutineItem, letter: String? = nil) -> String {
     "\(item.sets) × \(item.reps) · "
         + (item.weightKg == nil ? "peso corporal" : "\(formatKg(item.weightKg!)) kg")
-        + " · descanso \(formatClock(item.restSeconds))"
+        + routineRestText(item, letter: letter)
+}
+
+/// " · descanso 2:00". In a pair ("biserie") the rest comes after the round,
+/// so only B shows it.
+func routineRestText(_ item: RoutineItem, letter: String?) -> String {
+    let rest = " · descanso \(formatClock(item.restSeconds))"
+    switch letter {
+    case nil: return rest
+    case "B": return rest + " por ronda"
+    default: return ""
+    }
+}
+
+/// Where an item sits in its routine: 1, 2A, 2B, 3...
+struct RoutinePosition {
+    let number: Int
+    /// "A" or "B" in a pair, nil otherwise.
+    let letter: String?
+}
+
+func routinePositions(_ items: [RoutineItem]) -> [RoutinePosition] {
+    var number = 0
+    return items.indices.map { i in
+        let partner = items.partner(of: i)
+        if let partner, partner < i { return RoutinePosition(number: number, letter: "B") }
+        number += 1
+        return RoutinePosition(number: number, letter: partner == nil ? nil : "A")
+    }
 }
 
 struct RoutinesTab: View {
@@ -199,6 +227,7 @@ struct RoutineDetailScreen: View {
     var body: some View {
         if let routine = repo.routine(routineId) {
             let items = routine.items
+            let positions = routinePositions(items)
             VStack(spacing: 0) {
                 BackHeader()
                 ScrollView {
@@ -227,7 +256,7 @@ struct RoutineDetailScreen: View {
                                 .padding(.top, 24)
                         }
                         ForEach(Array(items.enumerated()), id: \.offset) { i, item in
-                            ItemRow(index: i + 1, item: item, exercise: repo.exercise(item.exerciseId),
+                            ItemRow(position: positions[i], item: item, exercise: repo.exercise(item.exerciseId),
                                     alternatives: item.alternativeIds.compactMap(repo.exercise),
                                     last: i == items.count - 1)
                         }
@@ -235,7 +264,7 @@ struct RoutineDetailScreen: View {
                     .padding(.horizontal, kGutter)
                 }
                 PrimaryButton("Empezar entrenamiento", action: items.isEmpty ? nil : {
-                    startWorkout(WorkoutSpec(kind: .routine(routine)), sensor: sensor)
+                    startRoutine(routine, repo: repo, sensor: sensor)
                 })
                 .padding(EdgeInsets(top: 16, leading: kGutter, bottom: 32, trailing: kGutter))
             }
@@ -247,7 +276,7 @@ struct RoutineDetailScreen: View {
 }
 
 private struct ItemRow: View {
-    let index: Int
+    let position: RoutinePosition
     let item: RoutineItem
     let exercise: Exercise?
     let alternatives: [Exercise]
@@ -255,13 +284,22 @@ private struct ItemRow: View {
     @Environment(\.colors) private var c
 
     var body: some View {
-        Pressable(action: exercise.map { e in { Router.shared.push(.exerciseDetail(e)) } }) {
+        Pressable(action: exercise.map { e in {
+            Router.shared.push(.exerciseDetail(e, options: alternatives.isEmpty ? [] : [e] + alternatives))
+        } }) {
             HStack(spacing: 0) {
-                Text("\(index)")
+                Text("\(position.number)\(position.letter ?? "")")
                     .font(.number(22))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
                     .foregroundStyle(c.ink3)
                     .frame(width: 32, alignment: .leading)
+                    .accessibilityLabel(position.letter.map { "Biserie \(position.number), \($0)" }
+                        ?? "\(position.number)")
                 VStack(alignment: .leading, spacing: 4) {
+                    if position.letter == "A" {
+                        AppLabel("Biserie", color: c.ink2, size: 11).accessibilityHidden(true)
+                    }
                     Text(exercise?.name ?? "Ejercicio no disponible")
                         .font(.text(19, .medium))
                         .foregroundStyle(c.ink)
@@ -269,10 +307,10 @@ private struct ItemRow: View {
                     ForEach(alternatives) { alternative in
                         AlternativeLine(name: alternative.name)
                     }
-                    Text(routineItemLine(item))
+                    Text(routineItemLine(item, letter: position.letter))
                         .font(.text(15))
                         .foregroundStyle(c.ink2)
-                        .lineLimit(1)
+                        .lineLimit(position.letter == nil ? 1 : 2)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if let exercise { PlacementTag(placement: exercise.placement) }
@@ -312,10 +350,19 @@ struct RoutineEditorScreen: View {
         var item: RoutineItem
     }
 
+    /// One row of the list: an exercise, or the two of a pair ("biserie").
+    /// The pair is one row, so reordering can never split it.
+    private struct Block: Identifiable {
+        var a: Entry
+        var b: Entry?
+
+        var id: Int { a.id }
+    }
+
     @Environment(GymRepository.self) private var repo
     @Environment(\.colors) private var c
     @State private var name = ""
-    @State private var entries: [Entry] = []
+    @State private var blocks: [Block] = []
     @State private var nextKey = 0
     @State private var dirty = false
     @State private var saving = false
@@ -327,6 +374,106 @@ struct RoutineEditorScreen: View {
         dirty = true
     }
 
+    /// The items to save, with the pairs as groups.
+    private var items: [RoutineItem] {
+        var items: [RoutineItem] = []
+        var group = 0
+        for block in blocks {
+            var a = block.a.item
+            a.supersetGroup = nil
+            if var b = block.b?.item {
+                group += 1
+                a.supersetGroup = group
+                b.supersetGroup = group
+                items += [a, b]
+            } else {
+                items.append(a)
+            }
+        }
+        return items.normalizedSupersets()
+    }
+
+    private func load(_ items: [RoutineItem]) {
+        let entries = items.enumerated().map { Entry(id: $0.offset, item: $0.element) }
+        blocks = []
+        for (i, entry) in entries.enumerated() {
+            if let partner = items.partner(of: i) {
+                if partner > i { blocks.append(Block(a: entry, b: entries[partner])) }
+            } else {
+                blocks.append(Block(a: entry))
+            }
+        }
+        nextKey = entries.count
+    }
+
+    private func entry(_ key: Int) -> Entry? {
+        for block in blocks {
+            if block.a.id == key { return block.a }
+            if let b = block.b, b.id == key { return b }
+        }
+        return nil
+    }
+
+    private func update(_ key: Int, _ item: RoutineItem) {
+        guard let i = blocks.firstIndex(where: { $0.a.id == key || $0.b?.id == key }) else { return }
+        change {
+            if blocks[i].a.id == key {
+                blocks[i].a.item = item
+            } else {
+                blocks[i].b?.item = item
+            }
+        }
+    }
+
+    /// Removing one of a pair leaves the other as a normal exercise.
+    private func remove(_ key: Int) {
+        guard let i = blocks.firstIndex(where: { $0.a.id == key || $0.b?.id == key }) else { return }
+        change {
+            if blocks[i].b?.id == key {
+                blocks[i].b = nil
+            } else if let b = blocks[i].b {
+                blocks[i] = Block(a: b)
+            } else {
+                blocks.remove(at: i)
+            }
+        }
+    }
+
+    /// The block the one at `i` can be paired with: the next, if neither is
+    /// already a pair and they are different exercises.
+    private func pairable(_ i: Int) -> Entry? {
+        guard blocks.indices.contains(i + 1), blocks[i].b == nil, blocks[i + 1].b == nil,
+              blocks[i].a.item.exerciseId != blocks[i + 1].a.item.exerciseId else { return nil }
+        return blocks[i + 1].a
+    }
+
+    private func pair(_ id: Int) {
+        guard let i = blocks.firstIndex(where: { $0.id == id }), let next = pairable(i) else { return }
+        change {
+            blocks[i].b = next
+            blocks.remove(at: i + 1)
+        }
+    }
+
+    private func split(_ id: Int) {
+        guard let i = blocks.firstIndex(where: { $0.id == id }), let b = blocks[i].b else { return }
+        change {
+            blocks[i].b = nil
+            blocks.insert(Block(a: b), at: i + 1)
+        }
+    }
+
+    /// The main exercise of the other one in the pair: it cannot be an
+    /// alternative too.
+    private func partnerExerciseId(of key: Int) -> String? {
+        for block in blocks {
+            guard let b = block.b else { continue }
+            if block.a.id == key { return b.item.exerciseId }
+            if b.id == key { return block.a.item.exerciseId }
+        }
+        return nil
+    }
+
     private func save() {
         let trimmed = name.trimmed
         if trimmed.isEmpty {
@@ -334,7 +481,7 @@ struct RoutineEditorScreen: View {
             return
         }
         saving = true
-        repo.saveRoutine(Routine(id: routine?.id ?? "", name: trimmed, items: entries.map(\.item)))
+        repo.saveRoutine(Routine(id: routine?.id ?? "", name: trimmed, items: items))
         dirty = false
         Router.shared.pop()
     }
@@ -377,10 +524,10 @@ struct RoutineEditorScreen: View {
             guard !picked.isEmpty else { return }
             change {
                 for exercise in picked {
-                    entries.append(Entry(id: nextKey, item: RoutineItem(
+                    blocks.append(Block(a: Entry(id: nextKey, item: RoutineItem(
                         exerciseId: exercise.id,
                         weightKg: exercise.equipment == .bodyweight ? nil : repo.lastWeight(exercise.id) ?? 20
-                    )))
+                    ))))
                     nextKey += 1
                 }
             }
@@ -390,7 +537,7 @@ struct RoutineEditorScreen: View {
     /// Exercises the user can do instead of the one at `key`, with the same
     /// plan.
     private func addAlternatives(to key: Int) {
-        guard let entry = entries.first(where: { $0.id == key }) else { return }
+        guard let entry = self.entry(key) else { return }
         let room = RoutineItem.maxAlternatives - entry.item.alternativeIds.count
         guard room > 0 else {
             showMessage("Puedes poner hasta \(RoutineItem.maxAlternatives) alternativas.")
@@ -398,14 +545,112 @@ struct RoutineEditorScreen: View {
         }
         let mainName = repo.exercise(entry.item.exerciseId)?.name ?? "este ejercicio"
         Router.shared.pickExercises(title: "Alternativas a \(mainName)") { picked in
-            let ids = picked.map(\.id).filter { $0 != entry.item.exerciseId }
-            guard !ids.isEmpty, let i = entries.firstIndex(where: { $0.id == key }) else { return }
-            let before = entries[i].item.alternativeIds
-            change { entries[i].item.alternativeIds = before + ids }
+            let partnerId = partnerExerciseId(of: key)
+            let ids = picked.map(\.id).filter { $0 != entry.item.exerciseId && $0 != partnerId }
+            if let partnerId, picked.contains(where: { $0.id == partnerId }) {
+                showMessage("\(exerciseName(partnerId)) ya es parte de la biserie.")
+            }
+            guard !ids.isEmpty, var item = self.entry(key)?.item else { return }
+            let before = item.alternativeIds
+            item.alternativeIds = before + ids
+            update(key, item)
             if before.count + ids.count > RoutineItem.maxAlternatives {
                 showMessage("Se agregaron las primeras \(RoutineItem.maxAlternatives) alternativas.")
             }
         }
+    }
+
+    private func exerciseName(_ id: String) -> String { repo.exercise(id)?.name ?? id }
+
+    private func fields(_ entry: Entry, letter: String? = nil, wideRest: String? = nil,
+                        pairName: String? = nil, onPair: (() -> Void)? = nil) -> some View {
+        EditorFields(
+            name: exerciseName(entry.item.exerciseId),
+            item: entry.item,
+            alternativeNames: entry.item.alternativeIds.map(exerciseName),
+            letter: letter,
+            wideRest: wideRest,
+            pairName: pairName,
+            onChanged: { update(entry.id, $0) },
+            onAddAlternative: { addAlternatives(to: entry.id) },
+            onPair: onPair,
+            onRemove: { remove(entry.id) }
+        )
+    }
+
+    private func row(_ i: Int, _ block: Block) -> some View {
+        HStack(spacing: 4) {
+            let nameA = exerciseName(block.a.item.exerciseId)
+            if let b = block.b {
+                AppIcon(.dragHandle, color: c.ink2)
+                    .frame(width: 44, height: 64)
+                    .accessibilityElement()
+                    .accessibilityLabel("Mantén presionado y arrastra para reordenar la biserie: "
+                        + "\(nameA) y \(exerciseName(b.item.exerciseId))")
+                pairFields(block, b)
+            } else {
+                AppIcon(.dragHandle, color: c.ink2)
+                    .frame(width: 44, height: 64)
+                    .accessibilityLabel("Mantén presionado y arrastra para reordenar: \(nameA)")
+                let next = pairable(i)
+                fields(block.a, pairName: next.map { exerciseName($0.item.exerciseId) },
+                       onPair: next == nil ? nil : { pair(block.id) })
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, kGutter)
+        .padding(.vertical, 14)
+        .background(c.bg)
+        .bottomRule(c.line)
+    }
+
+    private func pairFields(_ block: Block, _ b: Entry) -> some View {
+        let names = [block.a, b].map { exerciseName($0.item.exerciseId) }
+        return VStack(alignment: .leading, spacing: 12) {
+            AppLabel("Biserie", color: c.ink2)
+            // A rests on its own only in the sets B does not have.
+            fields(block.a, letter: "A",
+                   wideRest: block.a.item.sets > b.item.sets ? "Descanso de las series de más" : nil)
+            Rule()
+            fields(b, letter: "B", wideRest: "Descanso tras la ronda")
+            ForEach(pairNotes(block.a.item, b.item), id: \.self) { note in
+                Text(note)
+                    .font(.text(14))
+                    .foregroundStyle(c.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Pressable(action: { split(block.id) }, label: "Separar biserie: \(names[0]) y \(names[1])") {
+                HStack(spacing: 6) {
+                    AppIcon(.minus, size: 16, color: c.ink2)
+                    Text("Separar biserie")
+                        .font(.text(14, .semibold))
+                        .foregroundStyle(c.ink2)
+                }
+                .frame(minHeight: 44)
+            }
+        }
+    }
+
+    /// Informative only: none of these stops the pair from being saved.
+    private func pairNotes(_ a: RoutineItem, _ b: RoutineItem) -> [String] {
+        var notes: [String] = []
+        let extra = abs(a.sets - b.sets)
+        if extra > 0 {
+            notes.append("\(a.sets > b.sets ? "A" : "B") tiene \(extra) \(plural(extra, "serie", "series")) más: "
+                + "\(plural(extra, "se hace sola", "se hacen solas")) al final.")
+        }
+        if let from = repo.exercise(a.exerciseId)?.placement, let to = repo.exercise(b.exerciseId)?.placement {
+            switch (from, to) {
+            case (.arm, .arm), (.body, .body):
+                notes.append("El sensor se queda en el mismo lugar.")
+            case (.equipment, .equipment):
+                notes.append("Si cambias de máquina o barra, mueve el sensor entre A y B.")
+            default:
+                notes.append("Entre A y B tendrás que mover el sensor: de \(from.label.lowercased()) "
+                    + "a \(to.label.lowercased()).")
+            }
+        }
+        return notes
     }
 
     var body: some View {
@@ -431,32 +676,24 @@ struct RoutineEditorScreen: View {
             .padding(EdgeInsets(top: 12, leading: kGutter, bottom: 16, trailing: kGutter))
             Rule()
             List {
-                ForEach($entries) { $entry in
-                    EditorRow(
-                        name: repo.exercise(entry.item.exerciseId)?.name ?? entry.item.exerciseId,
-                        item: entry.item,
-                        alternativeNames: entry.item.alternativeIds.map { repo.exercise($0)?.name ?? $0 },
-                        onChanged: { item in change { entry.item = item } },
-                        onAddAlternative: { addAlternatives(to: entry.id) },
-                        onRemove: {
-                            let id = entry.id
-                            change { entries.removeAll { $0.id == id } }
+                ForEach(Array(blocks.enumerated()), id: \.element.id) { i, block in
+                    row(i, block)
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(c.bg)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            // A pair has no swipe: each exercise has its cross.
+                            if block.b == nil {
+                                Button {
+                                    remove(block.id)
+                                } label: {
+                                    Text("Eliminar")
+                                }
+                                .tint(c.btnBg)
+                            }
                         }
-                    )
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(c.bg)
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                        Button {
-                            let id = entry.id
-                            change { entries.removeAll { $0.id == id } }
-                        } label: {
-                            Text("Eliminar")
-                        }
-                        .tint(c.btnBg)
-                    }
                 }
-                .onMove { from, to in change { entries.move(fromOffsets: from, toOffset: to) } }
+                .onMove { from, to in change { blocks.move(fromOffsets: from, toOffset: to) } }
 
                 VStack(spacing: 16) {
                     SecondaryButton("Agregar ejercicio", icon: .plus, action: addExercises)
@@ -479,85 +716,103 @@ struct RoutineEditorScreen: View {
         .onAppear {
             guard !didSetup else { return }
             name = routine?.name ?? ""
-            entries = (routine?.items ?? []).enumerated().map { Entry(id: $0.offset, item: $0.element) }
-            nextKey = entries.count
+            load((routine?.items ?? []).normalizedSupersets())
             DispatchQueue.main.async { didSetup = true }
         }
     }
 }
 
-private struct EditorRow: View {
+/// The plan of one exercise: values, alternatives and the button to pair it.
+private struct EditorFields: View {
     let name: String
     let item: RoutineItem
     let alternativeNames: [String]
+    /// "A" or "B" in a pair.
+    let letter: String?
+    /// In a pair the rest takes its own row under this title; nil hides it.
+    let wideRest: String?
+    /// The exercise `onPair` would pair this one with.
+    let pairName: String?
     let onChanged: (RoutineItem) -> Void
     let onAddAlternative: () -> Void
+    let onPair: (() -> Void)?
     let onRemove: () -> Void
     @Environment(\.colors) private var c
     @AppStorage(WeightUnit.storageKey) private var weightUnit: WeightUnit = .kg
 
     var body: some View {
-        HStack(spacing: 4) {
-            AppIcon(.dragHandle, color: c.ink2)
-                .frame(width: 44, height: 64)
-                .accessibilityLabel("Mantén presionado y arrastra para reordenar: \(name)")
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Text(name)
-                        .font(.text(17, .medium))
+        if let letter {
+            content
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("\(letter), \(name)")
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                if let letter {
+                    Text(letter)
+                        .font(.number(21))
                         .foregroundStyle(c.ink)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    Pressable(action: onRemove, label: "Quitar \(name) de la rutina") {
-                        AppIcon(.close, size: 20, color: c.ink2)
-                            .frame(width: 44, height: 32)
-                    }
-                    .padding(.trailing, -12)
                 }
-                .frame(height: 24)
-                HStack(spacing: 8) {
-                    Cell(label: "Series", value: "\(item.sets)") {
-                        if let v = await askInt("Series", item.sets, min: 1, max: 20) {
-                            var copy = item
-                            copy.sets = v
-                            onChanged(copy)
-                        }
-                    }
-                    Cell(label: "Reps", value: "\(item.reps)") {
-                        if let v = await askInt("Repeticiones", item.reps, min: 1, max: 100) {
-                            var copy = item
-                            copy.reps = v
-                            onChanged(copy)
-                        }
-                    }
-                    Cell(label: "Peso", value: item.weightKg.map { "\(weightUnit.format(kg: $0)) \(weightUnit.rawValue)" } ?? "Corp.") {
-                        if let entry = await askWeight(initial: item.weightKg, maxKg: 500) {
-                            var copy = item
-                            copy.weightKg = entry.kg
-                            onChanged(copy)
-                        }
-                    }
-                    Cell(label: "Descanso", value: formatClock(item.restSeconds)) {
-                        if let v = await askRest(item.restSeconds) {
-                            var copy = item
-                            copy.restSeconds = v
-                            onChanged(copy)
-                        }
+                Text(name)
+                    .font(.text(17, .medium))
+                    .foregroundStyle(c.ink)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Pressable(action: onRemove, label: "Quitar \(name) de la rutina") {
+                    AppIcon(.close, size: 20, color: c.ink2)
+                        .frame(width: 44, height: 32)
+                }
+                .padding(.trailing, -12)
+            }
+            .frame(height: 24)
+            HStack(spacing: 8) {
+                Cell(label: "Series", value: "\(item.sets)") {
+                    if let v = await askInt("Series", item.sets, min: 1, max: 20) {
+                        var copy = item
+                        copy.sets = v
+                        onChanged(copy)
                     }
                 }
-                alternatives
+                Cell(label: "Reps", value: "\(item.reps)") {
+                    if let v = await askInt("Repeticiones", item.reps, min: 1, max: 100) {
+                        var copy = item
+                        copy.reps = v
+                        onChanged(copy)
+                    }
+                }
+                Cell(label: "Peso", value: item.weightKg.map { "\(weightUnit.format(kg: $0)) \(weightUnit.rawValue)" } ?? "Corp.") {
+                    if let entry = await askWeight(initial: item.weightKg, maxKg: 500) {
+                        var copy = item
+                        copy.weightKg = entry.kg
+                        onChanged(copy)
+                    }
+                }
+                if letter == nil { restCell("Descanso") }
+            }
+            if let wideRest { restCell(wideRest) }
+            alternatives
+        }
+    }
+
+    private func restCell(_ label: String) -> some View {
+        Cell(label: label, value: formatClock(item.restSeconds)) {
+            if let v = await askRest(item.restSeconds) {
+                var copy = item
+                copy.restSeconds = v
+                onChanged(copy)
             }
         }
-        .padding(.leading, 12)
-        .padding(.trailing, kGutter)
-        .padding(.vertical, 14)
-        .background(c.bg)
-        .bottomRule(c.line)
     }
 }
 
-extension EditorRow {
-    /// Each alternative with a cross to remove it, and the button to add more.
+extension EditorFields {
+    /// Each alternative with a cross to remove it, the button to add more and
+    /// the one to pair the exercise with the next.
     private var alternatives: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(zip(item.alternativeIds, alternativeNames)), id: \.0) { id, altName in
@@ -585,6 +840,17 @@ extension EditorRow {
                             .foregroundStyle(c.ink2)
                     }
                     .frame(minHeight: 36)
+                }
+            }
+            if let onPair {
+                Pressable(action: onPair, label: "Hacer biserie con el siguiente: \(pairName ?? "")") {
+                    HStack(spacing: 6) {
+                        AppIcon(.plus, size: 16, color: c.ink2)
+                        Text("Hacer biserie con el siguiente")
+                            .font(.text(14, .semibold))
+                            .foregroundStyle(c.ink2)
+                    }
+                    .frame(minHeight: 44)
                 }
             }
         }

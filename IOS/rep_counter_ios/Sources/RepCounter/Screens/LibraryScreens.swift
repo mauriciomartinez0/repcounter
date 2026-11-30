@@ -112,6 +112,7 @@ private struct DayBlock: View {
 
     var body: some View {
         let routine = program.routine(day, known: { repo.exercise($0) != nil })
+        let positions = routinePositions(routine.items)
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -124,8 +125,10 @@ private struct DayBlock: View {
                 }
             }
             .padding(.bottom, 8)
-            ForEach(Array(routine.items.enumerated()), id: \.offset) { _, item in
+            ForEach(Array(routine.items.enumerated()), id: \.offset) { i, item in
+                let letter = positions[i].letter
                 VStack(alignment: .leading, spacing: 2) {
+                    if let letter { AppLabel("Biserie · \(letter)", color: c.ink2, size: 11) }
                     Text(repo.exercise(item.exerciseId)?.name ?? item.exerciseId)
                         .font(.text(17, .medium))
                         .foregroundStyle(c.ink)
@@ -137,7 +140,7 @@ private struct DayBlock: View {
                             .foregroundStyle(c.ink3)
                             .lineLimit(1)
                     }
-                    Text("\(item.sets) × \(item.reps) · descanso \(formatClock(item.restSeconds))")
+                    Text("\(item.sets) × \(item.reps)" + routineRestText(item, letter: letter))
                         .font(.text(14))
                         .foregroundStyle(c.ink2)
                 }

@@ -21,12 +21,11 @@ struct SensorDiagram: View {
                 .accessibilityElement()
                 .accessibilityLabel("Barra con discos. El sensor va sobre la barra, en el centro.")
         } else {
-            VStack(spacing: 12) {
+            VStack(spacing: 6) {
                 AppLabel("Sensor", color: c.mark, size: 13)
-                AppIcon(exercise.placement.icon, size: 120, strokeWidth: 1.2)
+                AppIcon(exercise.placement.icon, size: 60, strokeWidth: 1.4)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 200)
             .accessibilityElement()
             .accessibilityLabel(exercise.placementNote)
         }

@@ -11,7 +11,13 @@ enum WorkoutPhase {
     case analyzing
     /// The analysis found reps the live count missed; the user decides.
     case reviewing
-    case resting, finished
+    case resting
+    /// Inside a superset: the user moves the sensor to the exercise of `next`
+    /// and says when it is ready.
+    case transitioning
+    /// A set of an exercise done without the sensor: the user types the reps.
+    case manual
+    case finished
 }
 
 /// What happened with the end-of-set analysis of the last set, shown on the
@@ -65,11 +71,39 @@ struct SetReview: Equatable {
 
 /// What the next set will be, for the "Sigue" block on the rest screen.
 struct PlannedSet {
-    let exercise: Exercise
+    var exercise: Exercise
+    /// Its round. Skipped sets count, so it can be ahead of the number the
+    /// set is recorded with.
     let setNumber: Int
     var totalSets: Int?
     var targetReps: Int?
     var weightKg: Double?
+    /// Nil in free training.
+    var itemIndex: Int?
+    /// "A" or "B" inside a superset.
+    var letter: String?
+    /// The user has to move the sensor back before it starts (B -> A).
+    var needsReady = false
+}
+
+/// A set of the round just done, for the corrections on the rest screen.
+struct Correctable: Identifiable {
+    /// Index of the record.
+    let id: Int
+    let letter: String?
+    /// The round it was done in. Skipped sets count, unlike in the record's
+    /// `setNumber`, so it matches the label on the counter.
+    let round: Int
+    let exercise: Exercise
+    let record: SetRecord
+}
+
+/// An exercise of the routine that can be ended before all its sets.
+struct Finishable: Identifiable {
+    /// Routine item.
+    let id: Int
+    let letter: String?
+    let exercise: Exercise
 }
 
 /// A timer on the main run loop that also fires while scrolling.
@@ -104,6 +138,8 @@ final class WorkoutController {
     /// Where the sensitivity of each exercise is kept; without it the setting
     /// lasts only for this workout.
     @ObservationIgnored let settings: SettingsController?
+    /// As it is done today: without the items whose exercise is not in the
+    /// catalog, and with only valid supersets.
     let routine: Routine?
     let startedAt: Date
 
@@ -112,16 +148,28 @@ final class WorkoutController {
     @ObservationIgnored private let sessionId = newId()
     private(set) var exercise: Exercise
     private(set) var records: [SetRecord] = []
+    /// The routine item of each record (0 in free training).
+    private(set) var recordItems: [Int] = []
+    private var recordRounds: [Int] = []
+    /// Indexes of the records made since the last rest; they stay until the
+    /// next record after it.
+    private var roundRecords: [Int] = []
+    /// The rest of `roundRecords` is over.
+    private var rested = false
 
     private(set) var phase: WorkoutPhase = .calibrating
+    private var sequencer: WorkoutSequencer
+    /// Only changes when a set starts.
     private var itemIndex = 0
     private(set) var setNumber = 1
 
     /// Weight changes made during the workout, per routine item.
     private var weightOverrides: [Int: Double?] = [:]
-    /// Alternative picked for a routine item, by its index. Items not here
-    /// use their main exercise.
-    private var chosenExercises: [Int: String] = [:]
+    /// The exercise each routine item is done with: the main one or the
+    /// alternative picked.
+    private var chosenExercises: [Exercise]
+    /// Items done without the sensor for the rest of the workout.
+    private var manualItems: Set<Int> = []
     private var freeWeight: Double?
 
     // Live tracking of the current set.
@@ -136,9 +184,10 @@ final class WorkoutController {
     /// The last seconds of the current set, drawn live on the counter.
     private(set) var liveTrace: SetTrace?
     static let liveTraceSeconds = 10.0
-    @ObservationIgnored private var sawUncalibrated = false
+    /// The board's reference is still good for `exercise`: the sensor has not
+    /// moved since it was captured.
+    @ObservationIgnored private var calibrated = false
     @ObservationIgnored private let autoFinish = MainTimer()
-    @ObservationIgnored private let calibrationFallback = MainTimer()
 
     // Rest.
     private var restStartedAt: Date?
@@ -155,13 +204,33 @@ final class WorkoutController {
     @ObservationIgnored private var disposed = false
     @ObservationIgnored private var listener: UUID?
 
-    init(routine: Routine, repository: GymRepository, sensor: SensorService,
+    /// `choices`: alternatives picked before starting, by the item's index in
+    /// `routine`.
+    init(routine: Routine, choices: [Int: String] = [:], repository: GymRepository, sensor: SensorService,
          settings: SettingsController? = nil) {
         self.repository = repository
         self.sensor = sensor
         self.settings = settings
-        self.routine = routine
-        exercise = repository.exercise(routine.items[0].exerciseId)!
+        // Pairs that lost a member dissolve, so the filter goes first.
+        let kept = routine.items.indices.filter { repository.exercise(routine.items[$0].exerciseId) != nil }
+        let known = kept.map { routine.items[$0] }.normalizedSupersets()
+        var chosen = known.compactMap { repository.exercise($0.exerciseId) }
+        var weights: [Int: Double?] = [:]
+        for (index, original) in kept.enumerated() {
+            guard let id = choices[original], id != known[index].exerciseId,
+                  known[index].alternativeIds.contains(id), let picked = repository.exercise(id) else { continue }
+            chosen[index] = picked
+            weights[index] = .some(Self.alternativeWeight(picked, item: known[index], repository))
+        }
+        var performed = routine
+        performed.items = known
+        self.routine = performed
+        sequencer = WorkoutSequencer(items: known.map { SequenceItem(sets: $0.sets, group: $0.supersetGroup) })
+        chosenExercises = chosen
+        weightOverrides = weights
+        // Only with nothing to do is there no exercise; start() ends it.
+        exercise = chosen.first ?? Exercise(id: "", name: "", muscleGroup: .core, equipment: .bodyweight,
+                                            placement: .body, placementNote: "")
         startedAt = Date()
     }
 
@@ -171,6 +240,8 @@ final class WorkoutController {
         self.sensor = sensor
         self.settings = settings
         routine = nil
+        sequencer = WorkoutSequencer(items: [])
+        chosenExercises = []
         exercise = freeExercise
         freeWeight = weightKg
         startedAt = Date()
@@ -179,17 +250,36 @@ final class WorkoutController {
     var isFree: Bool { routine == nil }
     var lastRecord: SetRecord? { records.last }
 
-    var item: RoutineItem? { routine?.items[itemIndex] }
+    var item: RoutineItem? {
+        guard let routine, routine.items.indices.contains(itemIndex) else { return nil }
+        return routine.items[itemIndex]
+    }
     var totalSets: Int? { item?.sets }
     var targetReps: Int? { item?.reps }
 
-    var weightKg: Double? {
-        if isFree { return freeWeight }
-        if let override = weightOverrides[itemIndex] { return override }
-        return item!.weightKg
+    var weightKg: Double? { isFree ? freeWeight : plannedWeight(itemIndex) }
+
+    /// "A" or "B" when the current item is in a superset not split today.
+    var supersetLetter: String? { letter(itemIndex) }
+
+    /// The current item is done without the sensor.
+    var isManual: Bool { manualItems.contains(itemIndex) }
+
+    /// The item of `next` is done without the sensor.
+    var nextIsManual: Bool { next?.itemIndex.map(manualItems.contains) ?? false }
+
+    /// What the sensor counted. While the sensor moves, or is not used, its
+    /// count belongs to another set.
+    var reps: Int {
+        switch phase {
+        case .transitioning, .manual: 0
+        default: max(0, sensor.state.repCount)
+        }
     }
 
-    var reps: Int { max(0, sensor.state.repCount) }
+    private func letter(_ index: Int) -> String? {
+        sequencer.partner(of: index).map { index < $0 ? "A" : "B" }
+    }
 
     private var sensitivities: [String: Int] = [:]
 
@@ -203,15 +293,26 @@ final class WorkoutController {
 
     /// How strict the counter is on this exercise: 0 counts only full reps,
     /// 100 also short or incomplete ones.
-    var sensitivity: Int {
+    var sensitivity: Int { sensitivity(of: sensitivityTarget) }
+
+    private func sensitivity(of exercise: Exercise) -> Int {
         sensitivities[exercise.id] ?? settings?.sensitivity(exercise.id) ?? SettingsController.defaultSensitivity
+    }
+
+    /// While moving the sensor, the exercise it is moving to.
+    private var sensitivityTarget: Exercise {
+        if phase == .transitioning, let next { return next.exercise }
+        return exercise
     }
 
     func setSensitivity(_ value: Int) {
         let v = min(100, max(0, value))
         guard v != sensitivity else { return }
-        sensitivities[exercise.id] = v
-        settings?.setSensitivity(exercise.id, v)
+        let target = sensitivityTarget
+        sensitivities[target.id] = v
+        settings?.setSensitivity(target.id, v)
+        // Otherwise it is sent when that exercise calibrates.
+        guard phase != .transitioning, !isManual else { return }
         sensor.setSensitivity(v)
         dev?.event("sensitivity", Double(v))
     }
@@ -226,8 +327,8 @@ final class WorkoutController {
 
     /// Planned rest of the set just finished; nil in free training.
     var restTotal: Int? {
-        if isFree || records.isEmpty { return nil }
-        return routine!.items[restItemIndex].restSeconds
+        guard let routine, !records.isEmpty else { return nil }
+        return routine.items[restItemIndex].restSeconds
     }
 
     var restRemaining: Int { max(0, (restTotal ?? 0) - restElapsed) }
@@ -239,25 +340,61 @@ final class WorkoutController {
         guard !started else { return }
         started = true
         listener = sensor.addListener { [weak self] in self?.onSensor() }
-        if settings?.developerMode == true { dev = DevCaptureRecorder(sensor: sensor) }
+        if !isFree {
+            guard let first = sequencer.nextItem, let planned = plan(first) else {
+                phase = .finished
+                return
+            }
+            begin(planned, recalibrate: true)
+            return
+        }
         beginExercise()
     }
 
+    /// Starts `planned` as the current set.
+    private func begin(_ planned: PlannedSet, recalibrate: Bool) {
+        let sameExercise = planned.exercise.id == exercise.id
+        next = nil
+        if let index = planned.itemIndex { itemIndex = index }
+        setNumber = planned.setNumber
+        exercise = planned.exercise
+        if isManual {
+            beginManual()
+        } else if sameExercise && calibrated && sensor.freshReference && !recalibrate {
+            phase = .counting
+            resetTracking()
+            resetBoardCount()
+            devBegin()
+            dev?.event("counting")
+        } else {
+            beginExercise()
+        }
+    }
+
     private func beginExercise() {
+        // A picker can answer after the workout was left.
+        if disposed { return }
         phase = .calibrating
-        sawUncalibrated = false
+        calibrated = false
         resetTracking()
         devBegin()
         dev?.event("calibrating")
-        sensor.setExercise(exercise.firmwareProfile)
-        sensor.setSensitivity(sensitivity)
-        sensor.rezero()
-        // If the board recaptures so fast that we never see it uncalibrated,
-        // trust its flag after a short wait.
-        calibrationFallback.schedule(after: 2) { [weak self] in
-            self?.sawUncalibrated = true
-            self?.onSensor()
-        }
+        sensor.beginCalibration(profile: exercise.firmwareProfile, sensitivity: sensitivity)
+    }
+
+    /// Nothing is read from the sensor or sent to it until the next
+    /// calibration.
+    private func beginManual() {
+        // Change phase first: cancelling can notify right back.
+        phase = .manual
+        calibrated = false
+        resetTracking()
+        // A capture of the calibration under way is thrown away; devBegin
+        // makes a new recorder for the next set with the sensor.
+        dev?.stop()
+        dev = nil
+        lastCaptureId = nil
+        sensor.cancelCalibration()
     }
 
     private func resetTracking() {
@@ -274,11 +411,10 @@ final class WorkoutController {
         let state = sensor.state
         switch phase {
         case .calibrating:
-            if !state.referenceCaptured { sawUncalibrated = true }
-            if sawUncalibrated && state.referenceCaptured {
-                calibrationFallback.cancel()
+            if sensor.freshReference {
                 // Change phase before resetting: the reset notifies right back.
                 phase = .counting
+                calibrated = true
                 resetTracking()
                 resetBoardCount()
                 dev?.event("counting")
@@ -303,13 +439,14 @@ final class WorkoutController {
                 dev?.event("boardReset", Double(state.repCount))
                 resetTracking()
             }
-        case .analyzing, .reviewing, .resting, .finished:
+        case .analyzing, .reviewing, .resting, .transitioning, .manual, .finished:
             break
         }
     }
 
     /// "Reiniciar": start the current set over.
     func restartSet() {
+        guard phase == .counting else { return }
         resetTracking()
         resetBoardCount()
         dev?.event("restart")
@@ -322,6 +459,7 @@ final class WorkoutController {
 
     private func devBegin() {
         devFound = nil
+        if dev == nil && settings?.developerMode == true { dev = DevCaptureRecorder(sensor: sensor) }
         dev?.begin(exercise, setNumber: setNumber, targetReps: targetReps, sensitivity: sensitivity)
     }
 
@@ -350,10 +488,11 @@ final class WorkoutController {
             return
         }
         phase = .analyzing
+        let recorded = records.count
         Task { [weak self] in
             guard let self else { return }
             let analysis = await self.sensor.analyzeSet()
-            guard self.phase == .analyzing, !self.disposed else { return }
+            guard self.phase == .analyzing, self.records.count == recorded, !self.disposed else { return }
             guard let analysis else {
                 self.analysisNote = .noAnswer
                 self.recordSet(reps: live)
@@ -389,83 +528,258 @@ final class WorkoutController {
         recordSet(reps: addFound ? review.found : review.live)
     }
 
+    /// Records the current set and moves on to what follows it.
     private func recordSet(reps: Int) {
+        appendRecord(reps: reps)
+        guard !isFree else {
+            rest(after: 0, then: PlannedSet(exercise: exercise, setNumber: setNumber + 1, weightKg: freeWeight))
+            return
+        }
+        advance(after: itemIndex)
+        // The last set has no rest screen to show the analysis on.
+        if phase == .finished, let analysisNote { showMessage(analysisNote.message) }
+    }
+
+    private func appendRecord(reps: Int) {
+        let manual = phase == .manual
         // A set with fewer reps than planned, even zero, is still a set: the
         // history should show where the effort dropped off.
         records.append(SetRecord(
             exerciseId: exercise.id,
-            setNumber: setNumber,
+            setNumber: isFree ? setNumber : recordItems.filter { $0 == itemIndex }.count + 1,
             reps: reps,
             targetReps: targetReps,
             weightKg: weightKg,
-            meanVelocity: velocities.isEmpty ? nil : velocities.reduce(0, +) / Double(velocities.count),
+            meanVelocity: manual || velocities.isEmpty
+                ? nil : velocities.reduce(0, +) / Double(velocities.count),
             // On the stack the "angle" is a speed, not a range of motion.
-            rangeDegrees: !followsHeight && maxAngle > 0 ? maxAngle : nil,
+            rangeDegrees: !manual && !followsHeight && maxAngle > 0 ? maxAngle : nil,
             completedAt: Date(),
-            trace: tracer.trace(onStack: followsHeight)
+            trace: manual ? nil : tracer.trace(onStack: followsHeight)
         ))
-        if let dev { lastCaptureId = dev.finish(live: devLive, analysisFound: devFound, recorded: reps) }
-        restItemIndex = itemIndex
-
-        next = planNext()
-        if next == nil {
-            // The last set has no rest screen to show the analysis on.
-            if let analysisNote { showMessage(analysisNote.message) }
-            phase = .finished
-            return
+        recordItems.append(itemIndex)
+        recordRounds.append(setNumber)
+        if rested {
+            roundRecords = []
+            rested = false
         }
+        roundRecords.append(records.count - 1)
+        sequencer.complete(itemIndex)
+        if let dev { lastCaptureId = dev.finish(live: devLive, analysisFound: devFound, recorded: reps) }
+    }
+
+    /// The item whose rest is still to be taken: the last one recorded in the
+    /// round.
+    private var pendingRest: Int? { rested ? nil : roundRecords.last.map { recordItems[$0] } }
+
+    /// What follows a set of `item`, recorded or skipped.
+    private func advance(after item: Int) {
+        switch sequencer.step(after: item) {
+        case .end:
+            end()
+        case .transition(let index):
+            guard let planned = plan(index) else { return end() }
+            transition(to: planned)
+        case .rest(let index, let needsReady):
+            // After skipping B the rest may lead from A to B too: the sensor
+            // still has to be moved.
+            let moves = pendingRest != nil && sequencer.partner(of: index) == pendingRest
+            guard let planned = plan(index, needsReady: needsReady || moves) else { return end() }
+            if let pendingRest {
+                rest(after: pendingRest, then: planned)
+            } else {
+                // Nothing done in this round, so no rest. Nobody has had time
+                // to move the sensor: wait for the user.
+                transition(to: planned)
+            }
+        }
+    }
+
+    private func end() {
+        restTicker.cancel()
+        restStartedAt = nil
+        next = nil
+        phase = .finished
+    }
+
+    private func rest(after item: Int, then planned: PlannedSet) {
+        restItemIndex = item
+        next = planned
         phase = .resting
         restStartedAt = Date()
         now = Date()
         restTicker.schedule(after: 0.25, repeats: true) { [weak self] in
-            guard let self else { return }
+            guard let self, self.phase == .resting else { return }
             self.now = Date()
             if !self.isFree && self.restRemaining <= 0 { self.startNextSet() }
         }
     }
 
-    private func planNext() -> PlannedSet? {
-        guard let routine else {
-            return PlannedSet(exercise: exercise, setNumber: setNumber + 1, weightKg: freeWeight)
-        }
-        let current = routine.items[itemIndex]
-        if setNumber < current.sets {
-            return PlannedSet(exercise: exercise, setNumber: setNumber + 1, totalSets: current.sets,
-                              targetReps: current.reps, weightKg: weightKg)
-        }
-        if itemIndex + 1 < routine.items.count {
-            let nextIndex = itemIndex + 1
-            let nextItem = routine.items[nextIndex]
-            guard let nextExercise = repository.exercise(chosenExercises[nextIndex] ?? nextItem.exerciseId)
-            else { return nil }
-            return PlannedSet(exercise: nextExercise, setNumber: 1, totalSets: nextItem.sets,
-                              targetReps: nextItem.reps, weightKg: plannedWeight(nextIndex))
-        }
-        return nil
+    private func transition(to planned: PlannedSet) {
+        restTicker.cancel()
+        restStartedAt = nil
+        next = planned
+        calibrated = false
+        resetTracking()
+        phase = .transitioning
+    }
+
+    private func plan(_ index: Int, needsReady: Bool = false) -> PlannedSet? {
+        guard let routine, routine.items.indices.contains(index) else { return nil }
+        let item = routine.items[index]
+        return PlannedSet(exercise: chosenExercises[index], setNumber: sequencer.round(of: index),
+                          totalSets: item.sets, targetReps: item.reps, weightKg: plannedWeight(index),
+                          itemIndex: index, letter: letter(index), needsReady: needsReady)
     }
 
     /// End the rest and start the planned set. Recalibrates when the
-    /// exercise changes, since the sensor probably moved.
+    /// exercise changes, since the sensor probably moved. Going back to the
+    /// first exercise of a superset, the user moves the sensor first.
     func startNextSet() {
         guard phase == .resting, let planned = next else { return }
         restTicker.cancel()
         restStartedAt = nil
-        next = nil
-        let sameExercise = planned.exercise.id == exercise.id
-        // In a routine, set 1 always means the next item, even if it repeats
-        // the same exercise.
-        if !isFree && planned.setNumber == 1 { itemIndex += 1 }
-        setNumber = planned.setNumber
-        exercise = planned.exercise
-        if sameExercise {
-            phase = .counting
-            resetTracking()
-            resetBoardCount()
-            devBegin()
-            dev?.event("counting")
+        rested = true
+        if planned.needsReady {
+            transition(to: planned)
         } else {
-            beginExercise()
+            begin(planned, recalibrate: false)
         }
+    }
+
+    // MARK: - Supersets
+
+    /// "Sensor listo": the sensor is on the exercise of `next`.
+    func readyForNext() {
+        guard phase == .transitioning, let planned = next else { return }
+        begin(planned, recalibrate: true)
+    }
+
+    /// Skips the set of `next`: nothing is recorded.
+    func skipNext() {
+        guard phase == .transitioning, let index = next?.itemIndex else { return }
+        sequencer.complete(index)
+        advance(after: index)
+    }
+
+    /// Both exercises of the superset still have sets, so splitting it
+    /// changes something.
+    var canSplit: Bool {
+        guard phase == .transitioning, let index = next?.itemIndex,
+              let partner = sequencer.partner(of: index) else { return false }
+        return [index, partner].allSatisfy { sequencer.done[$0] < sequencer.items[$0].sets }
+    }
+
+    /// "Separar por hoy": first what is left of one exercise, then the other.
+    func splitSuperset() {
+        guard canSplit, let index = next?.itemIndex, let group = sequencer.items[index].group else { return }
+        sequencer.dissolve(group)
+        if let item = pendingRest {
+            advance(after: item)
+        } else if let first = sequencer.nextItem, let planned = plan(first) {
+            // The rest was already taken.
+            transition(to: planned)
+        }
+    }
+
+    // MARK: - Ending an exercise early
+
+    /// The exercises that can be ended now: the current one (or the one
+    /// coming), and the other one of its superset.
+    var finishable: [Finishable] {
+        guard !isFree else { return [] }
+        let base: Int?
+        switch phase {
+        case .calibrating, .counting, .analyzing, .reviewing, .manual: base = itemIndex
+        case .resting, .transitioning: base = next?.itemIndex
+        case .finished: base = nil
+        }
+        guard let base else { return [] }
+        return ([base] + [sequencer.partner(of: base)].compactMap { $0 }).sorted()
+            .filter { sequencer.setsLeft($0) > 0 }
+            .map { Finishable(id: $0, letter: letter($0), exercise: chosenExercises[$0]) }
+    }
+
+    /// "Terminar ejercicio": its remaining sets are not done. A set in
+    /// progress with reps is recorded as usual, analysis included.
+    func finishExercise(_ item: Int) {
+        guard finishable.contains(where: { $0.id == item }) else { return }
+        sequencer.exhaust(item)
+        switch phase {
+        case .counting where item == itemIndex && reps > 0:
+            finishSet()
+        case .calibrating where item == itemIndex, .counting where item == itemIndex,
+             .manual where item == itemIndex:
+            leaveSet()
+            advance(after: item)
+        case .resting:
+            // The rest goes on; only what follows it changes. It may be about
+            // to end, so another exercise waits for the sensor to be moved.
+            guard let index = sequencer.nextItem,
+                  let planned = plan(index, needsReady: index != restItemIndex)
+            else { return end() }
+            next = planned
+        case .transitioning:
+            // Ending the other exercise leaves the one coming as it was.
+            if sequencer.nextItem != next?.itemIndex { advance(after: item) }
+        default:
+            // The set being analysed is still recorded, and then it moves on;
+            // the other exercise of the superset just has no sets left.
+            break
+        }
+    }
+
+    /// Drops the set in progress without recording it.
+    private func leaveSet() {
+        autoFinish.cancel()
+        analysisNote = nil
+        calibrated = false
+        resetTracking()
+        dev?.stop()
+        dev = nil
+        lastCaptureId = nil
+        // Change phase first: cancelling can notify right back.
+        phase = .transitioning
+        sensor.cancelCalibration()
+    }
+
+    // MARK: - Without the sensor
+
+    /// "Registrar sin sensor", for the rest of the workout: the item
+    /// calibrating, or the one of `next` while moving the sensor.
+    func setManual(_ on: Bool) {
+        guard !isFree else { return }
+        switch phase {
+        case .calibrating:
+            guard on else { return }
+            manualItems.insert(itemIndex)
+            analysisNote = nil
+            beginManual()
+        case .transitioning:
+            guard let index = next?.itemIndex else { return }
+            if on { manualItems.insert(index) } else { manualItems.remove(index) }
+        case .manual:
+            // Back to the sensor: it may have moved, so it calibrates again.
+            guard !on else { return }
+            manualItems.remove(itemIndex)
+            beginExercise()
+        default:
+            return
+        }
+    }
+
+    /// The weight for this and the following sets of the current item, changed
+    /// before the set is recorded.
+    func setPlannedWeight(_ kg: Double?) {
+        guard !isFree, phase == .manual else { return }
+        weightOverrides[itemIndex] = .some(kg)
+    }
+
+    /// The reps of the set done without the sensor.
+    func finishManualSet(reps: Int) {
+        guard phase == .manual, reps >= 0 else { return }
+        analysisNote = nil
+        recordSet(reps: reps)
     }
 
     // MARK: - Alternatives
@@ -474,12 +788,14 @@ final class WorkoutController {
     /// workout.
     private func plannedWeight(_ index: Int) -> Double? {
         if let override = weightOverrides[index] { return override }
-        return routine!.items[index].weightKg
+        guard let routine, routine.items.indices.contains(index) else { return nil }
+        return routine.items[index].weightKg
     }
 
     /// The routine item whose exercise can still be swapped for one of its
-    /// alternatives: the one calibrating, or the one coming after the rest.
-    /// Nil when that item has no alternatives.
+    /// alternatives: the one calibrating, or the one coming after the rest or
+    /// the transition. Nil when that item has no alternatives. Inside a
+    /// superset, the exercise of the other item is not an option.
     var swappableItem: (index: Int, options: [Exercise], currentId: String)? {
         guard let routine else { return nil }
         let index: Int
@@ -488,15 +804,17 @@ final class WorkoutController {
         case .calibrating:
             index = itemIndex
             currentId = exercise.id
-        case .resting:
-            guard let next else { return nil }
-            index = next.setNumber == 1 ? itemIndex + 1 : itemIndex
+        case .resting, .transitioning:
+            guard let next, let nextIndex = next.itemIndex else { return nil }
+            index = nextIndex
             currentId = next.exercise.id
         default:
             return nil
         }
         guard routine.items.indices.contains(index) else { return nil }
+        let taken = sequencer.partner(of: index).map { chosenExercises[$0].id }
         let options = routine.items[index].optionIds.compactMap(repository.exercise)
+            .filter { $0.id == currentId || $0.id != taken }
         guard options.count > 1 else { return nil }
         return (index, options, currentId)
     }
@@ -511,92 +829,131 @@ final class WorkoutController {
               target.options.contains(where: { $0.id == newExercise.id }),
               newExercise.id != target.currentId else { return }
         let item = routine.items[index]
+        chosenExercises[index] = newExercise
         if newExercise.id == item.exerciseId {
-            chosenExercises[index] = nil
             weightOverrides[index] = nil
         } else {
-            chosenExercises[index] = newExercise.id
-            let kg = newExercise.equipment == .bodyweight
-                ? nil : repository.lastWeight(newExercise.id) ?? item.weightKg
-            weightOverrides[index] = .some(kg)
+            weightOverrides[index] = .some(Self.alternativeWeight(newExercise, item: item, repository))
         }
         if phase == .calibrating {
             exercise = newExercise
             beginExercise()
-        } else if let planned = next {
-            // startNextSet recalibrates, since the exercise changes.
-            next = PlannedSet(exercise: newExercise, setNumber: planned.setNumber,
-                              totalSets: planned.totalSets, targetReps: planned.targetReps,
-                              weightKg: plannedWeight(index))
+        } else {
+            // It recalibrates when it starts, since the exercise changes.
+            next?.exercise = newExercise
+            next?.weightKg = plannedWeight(index)
         }
+    }
+
+    /// The last weight used with an alternative, or else the planned one.
+    private static func alternativeWeight(_ exercise: Exercise, item: RoutineItem,
+                                          _ repository: GymRepository) -> Double? {
+        exercise.equipment == .bodyweight ? nil : repository.lastWeight(exercise.id) ?? item.weightKg
     }
 
     /// The machine in this gym is loaded the other way (stack or plates):
     /// remember it and recalibrate with the matching counting profile. Only
-    /// while calibrating, before any rep of the exercise is counted.
+    /// before any rep of the exercise is counted: while calibrating, or for
+    /// `next` while moving the sensor.
     func setLoad(_ load: MachineLoad) {
-        guard phase == .calibrating, exercise.load != nil, exercise.load != load else { return }
-        repository.setLoad(load, for: exercise.id)
-        exercise = exercise.withLoad(load)
-        beginExercise()
+        guard phase == .calibrating || phase == .transitioning else { return }
+        let target = phase == .transitioning ? next?.exercise : exercise
+        guard let target, target.load != nil, target.load != load else { return }
+        repository.setLoad(load, for: target.id)
+        let changed = target.withLoad(load)
+        for i in chosenExercises.indices where chosenExercises[i].id == target.id {
+            chosenExercises[i] = changed
+        }
+        if phase == .transitioning {
+            next?.exercise = changed
+        } else {
+            exercise = changed
+            beginExercise()
+        }
     }
 
     /// Free training: switch exercise during the rest.
     func changeExercise(_ newExercise: Exercise) {
+        guard isFree, phase == .resting else { return }
         restTicker.cancel()
         restStartedAt = nil
         next = nil
+        rested = true
         exercise = newExercise
         setNumber = 1
         freeWeight = repository.lastWeight(newExercise.id)
         beginExercise()
     }
 
-    /// "Peso usado" on the rest screen corrects the set just done and carries
-    /// over to the following sets of the same exercise.
-    func setLastWeight(_ kg: Double?) {
-        guard var last = records.popLast() else { return }
-        last.weightKg = kg
-        records.append(last)
-        if last.exerciseId == exercise.id {
-            if isFree {
-                freeWeight = kg
-            } else {
-                weightOverrides[itemIndex] = .some(kg)
-            }
+    /// Records of the round just done, oldest first: two after a round of a
+    /// superset.
+    var correctable: [Correctable] {
+        roundRecords.compactMap { index in
+            let record = records[index]
+            let item = recordItems[index]
+            // An alternative may have been picked for the item since.
+            let inUse = isFree ? exercise : chosenExercises[item]
+            guard let done = inUse.id == record.exerciseId ? inUse : repository.exercise(record.exerciseId)
+            else { return nil }
+            return Correctable(id: index, letter: letter(item), round: recordRounds[index], exercise: done, record: record)
         }
-        if let planned = next, planned.exercise.id == last.exerciseId {
-            next = PlannedSet(exercise: planned.exercise, setNumber: planned.setNumber,
-                              totalSets: planned.totalSets, targetReps: planned.targetReps, weightKg: kg)
+    }
+
+    func setLastWeight(_ kg: Double?) { setWeight(kg, record: records.count - 1) }
+    func setLastReps(_ reps: Int) { setReps(reps, record: records.count - 1) }
+
+    /// "Peso usado" on the rest screen corrects a set and carries over to the
+    /// following sets of the same item.
+    func setWeight(_ kg: Double?, record index: Int) {
+        guard records.indices.contains(index) else { return }
+        records[index].weightKg = kg
+        let done = records[index].exerciseId
+        if isFree {
+            guard done == exercise.id else { return }
+            freeWeight = kg
+            next?.weightKg = kg
+        } else {
+            let item = recordItems[index]
+            // Not when its next sets are with another exercise.
+            guard chosenExercises[item].id == done else { return }
+            weightOverrides[item] = .some(kg)
+            if next?.itemIndex == item { next?.weightKg = kg }
         }
     }
 
     /// "Corregir" on the rest screen: the sensor can miss or double-count a
     /// rep, and the history should hold what was really done.
-    func setLastReps(_ reps: Int) {
-        guard reps >= 0, var last = records.popLast() else { return }
-        last.reps = reps
-        records.append(last)
+    func setReps(_ reps: Int, record index: Int) {
+        guard reps >= 0, records.indices.contains(index) else { return }
+        records[index].reps = reps
     }
 
     /// Ends the workout. Returns the saved session, or nil when no set was
     /// completed.
     func finish() -> WorkoutSession? {
         // A set in progress with reps counts. Ending the workout does not wait
-        // for the analysis: the set keeps its live count.
-        devLive = reps
-        if phase == .counting && reps > 0 {
-            autoFinish.cancel()
-            recordSet(reps: reps)
-        } else if phase == .reviewing, let review {
-            recordSet(reps: review.live)
-        } else if phase == .analyzing {
-            recordSet(reps: reps)
+        // for the analysis: the set keeps its live count. In the other phases
+        // the sensor's count belongs to no set.
+        switch phase {
+        case .counting, .analyzing:
+            let live = reps
+            if phase == .analyzing || live > 0 {
+                devLive = live
+                appendRecord(reps: live)
+            }
+        case .reviewing:
+            if let review { appendRecord(reps: review.live) }
+            review = nil
+        default:
+            break
         }
+        next = nil
+        restStartedAt = nil
         phase = .finished
         stopTimers()
         sensor.removeListener(listener)
         listener = nil
+        sensor.cancelCalibration()
         dev?.stop()
         dev = nil
         if records.isEmpty { return nil }
@@ -616,7 +973,6 @@ final class WorkoutController {
     private func stopTimers() {
         autoFinish.cancel()
         restTicker.cancel()
-        calibrationFallback.cancel()
     }
 
     func dispose() {
@@ -624,6 +980,7 @@ final class WorkoutController {
         stopTimers()
         sensor.removeListener(listener)
         listener = nil
+        sensor.cancelCalibration()
         dev?.stop()
         dev = nil
     }

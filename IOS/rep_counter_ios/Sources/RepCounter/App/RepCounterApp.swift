@@ -182,7 +182,8 @@ struct RouteScreen: View {
         case .routineEditor(let routine): RoutineEditorScreen(routine: routine, route: route)
         case .routineLibrary: RoutineLibraryScreen()
         case .libraryProgram(let id): LibraryProgramScreen(programId: id)
-        case .exerciseDetail(let exercise): ExerciseDetailScreen(exercise: exercise)
+        case .exerciseDetail(let exercise, let options):
+            ExerciseDetailScreen(exercise: exercise, options: options)
         case .picker(let request): ExercisePickerScreen(request: request)
         case .workout(let spec): WorkoutFlowScreen(spec: spec, route: route)
         case .summary(let session, let justFinished):

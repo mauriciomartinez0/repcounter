@@ -146,7 +146,24 @@ final class SensorService {
     /// Charge of the board's battery, 0–100. Nil while disconnected or when
     /// the firmware does not publish it.
     private(set) var batteryLevel: Int?
+    /// True only once a PACKET received after beginCalibration showed no
+    /// reference and a later packet showed one, while connected.
+    private(set) var freshReference = false
 
+    /// How far the calibration in progress got.
+    private enum Calibration {
+        /// None asked for.
+        case none
+        /// Asked for; no packet has shown the board without a reference yet.
+        case waiting
+        /// A packet showed no reference: the board is capturing a new one.
+        case capturing
+    }
+
+    @ObservationIgnored private var calibration = Calibration.none
+    /// Packets that arrive before this may be older than the rezero.
+    @ObservationIgnored private var ignoreUntil = ContinuousClock.now
+    @ObservationIgnored private var rezeroRetry: Task<Void, Never>?
     @ObservationIgnored private var listeners: [UUID: () -> Void] = [:]
     /// Developer mode: every state packet and every raw packet, as they arrive.
     @ObservationIgnored var onStatePacket: ((DeviceState) -> Void)?
@@ -190,6 +207,75 @@ final class SensorService {
     /// Forget the resting pose and learn it again. The board clears
     /// `referenceCaptured` until the user holds still.
     func rezero() { driver.rezero() }
+
+    /// Sends profile, sensitivity and rezero, and forgets any earlier
+    /// reference. Without a link it is remembered and sent on connecting.
+    ///
+    /// Every firmware so far reports the lost reference for over a second; one
+    /// that never did would stay here for good, with a rezero every 3 s.
+    func beginCalibration(profile: Int, sensitivity: Int) {
+        let wasFresh = freshReference
+        freshReference = false
+        calibration = .waiting
+        // Both are kept by the driver and sent again on every connection.
+        setExercise(profile)
+        setSensitivity(sensitivity)
+        sendRezero()
+        // Last, so a listener never sees the new state half set up.
+        if wasFresh { notify() }
+    }
+
+    /// Stops waiting for a reference: no more rezeros are sent. For when the
+    /// workout is left or goes on without the sensor.
+    func cancelCalibration() {
+        let wasFresh = freshReference
+        stopRezero()
+        calibration = .none
+        freshReference = false
+        if wasFresh { notify() }
+    }
+
+    private func stopRezero() {
+        rezeroRetry?.cancel()
+        rezeroRetry = nil
+    }
+
+    private func sendRezero() {
+        stopRezero()
+        calibration = .waiting
+        guard connected else { return }  // driverReady() sends it.
+        driver.rezero()
+        // The board spends over a second without a reference (20 packets), so
+        // skipping the first half still leaves plenty to see it.
+        ignoreUntil = .now + .milliseconds(500)
+        rezeroRetry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            // Once capturing, another rezero would throw the capture away.
+            guard let self, !Task.isCancelled, self.calibration == .waiting else { return }
+            self.sendRezero()
+        }
+    }
+
+    /// The link is up and the driver has sent the exercise again.
+    fileprivate func driverReady() {
+        if calibration != .none { sendRezero() }
+    }
+
+    /// Only for state packets: status changes are no evidence of anything.
+    private func trackReference(_ captured: Bool) {
+        guard connected else { return }
+        switch calibration {
+        case .none:
+            break
+        case .waiting:
+            guard ContinuousClock.now >= ignoreUntil, !captured else { break }
+            calibration = .capturing
+            stopRezero()
+        case .capturing:
+            // Back to false if the board drops it (its button).
+            if freshReference != captured { freshReference = captured }
+        }
+    }
 
     /// How strict counting is: 0 counts only full reps, 100 also short or
     /// incomplete ones. Applies live, mid-set too. Firmware without the
@@ -239,6 +325,11 @@ final class SensorService {
         self.detail = detail
         if status != .ready {
             batteryLevel = nil
+            // Finished: nothing to repeat. Pending: driverReady() starts over.
+            if freshReference { calibration = .none }
+            if calibration != .none { calibration = .waiting }
+            freshReference = false
+            stopRezero()
             if let waiter = analysisWaiter {
                 analysisWaiter = nil
                 waiter.resume(nil)
@@ -253,6 +344,7 @@ final class SensorService {
 
     fileprivate func publish(_ state: DeviceState) {
         self.state = state
+        trackReference(state.referenceCaptured)
         onStatePacket?(state)
         notify()
     }
@@ -505,6 +597,8 @@ extension BleSensorDriver: CBCentralManagerDelegate, CBPeripheralDelegate {
             setExercise(exerciseId)
             setSensitivity(sensitivity)
             if wantsRaw { setRawStream(true) }
+            // After the exercise: a pending calibration rezeroes last.
+            service?.driverReady()
         }
     }
 
@@ -585,6 +679,7 @@ final class SimulatedSensorDriver: SensorDriver {
                 self.ticker = timer
             }
             self.startCalibration()
+            self.service?.driverReady()
         }
     }
 
@@ -616,7 +711,12 @@ final class SimulatedSensorDriver: SensorDriver {
             service?.setBattery(battery)
         }
         let finished = reps + missed >= repsThisSet
-        if !calibrated || (finished && phase == 0) { return }
+        if !calibrated {
+            // Like the board: it keeps reporting while it has no reference.
+            publish(0)
+            return
+        }
+        if finished && phase == 0 { return }
         phase += Self.tick / Self.repSeconds
         // After the last rep, finish lowering and then stay at rest.
         if finished && phase - phase.rounded(.down) < 0.03 {

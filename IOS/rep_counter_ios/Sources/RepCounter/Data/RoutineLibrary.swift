@@ -38,7 +38,8 @@ struct RoutineProgram: Identifiable {
             return copy
         }
         let name = days.count == 1 ? self.name : "\(shortName) · \(day.name)"
-        return Routine(id: "", name: name, items: items)
+        // Dropping an unknown exercise can leave its superset partner alone.
+        return Routine(id: "", name: name, items: items.normalizedSupersets())
     }
 }
 

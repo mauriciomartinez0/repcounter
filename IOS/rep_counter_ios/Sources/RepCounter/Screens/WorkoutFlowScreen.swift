@@ -10,6 +10,101 @@ func startWorkout(_ spec: WorkoutSpec, sensor: SensorService) {
     }
 }
 
+/// Starts a routine, asking first which alternatives to do today if it has any.
+@MainActor
+func startRoutine(_ routine: Routine, repo: GymRepository, sensor: SensorService) {
+    let items = routine.items
+    // As in the workout: items the catalog lacks are not done.
+    let rows = items.indices.compactMap { i -> StartRow? in
+        guard repo.exercise(items[i].exerciseId) != nil else { return nil }
+        let options = items[i].optionIds.compactMap(repo.exercise)
+        return options.count > 1 ? StartRow(id: i, options: options, partner: items.partner(of: i)) : nil
+    }
+    var spec = WorkoutSpec(kind: .routine(routine))
+    guard !rows.isEmpty else { return startWorkout(spec, sensor: sensor) }
+    Task {
+        let choices: [Int: String]? = await OverlayCenter.shared.sheet { finish in
+            AnyView(StartSheet(items: items, rows: rows, finish: finish))
+        }
+        guard let choices else { return }
+        spec.choices = choices
+        startWorkout(spec, sensor: sensor)
+    }
+}
+
+/// A routine item with alternatives.
+private struct StartRow: Identifiable {
+    /// Index in the routine.
+    let id: Int
+    let options: [Exercise]
+    /// The other item of its superset.
+    let partner: Int?
+}
+
+/// "¿Qué vas a hacer hoy?": the alternative of each item, before starting.
+private struct StartSheet: View {
+    let items: [RoutineItem]
+    let rows: [StartRow]
+    let finish: ([Int: String]?) -> Void
+    @Environment(\.colors) private var c
+    @State private var choices: [Int: String] = [:]
+
+    private func current(_ index: Int) -> String { choices[index] ?? items[index].exerciseId }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("¿Qué vas a hacer hoy?")
+                .font(.text(22, .semibold))
+                .foregroundStyle(c.ink)
+                .accessibilityAddTraits(.isHeader)
+            Spacer().frame(height: 4)
+            Text("Mismas series y repeticiones. Puedes cambiarlo después, antes de cada ejercicio.")
+                .font(.text(16))
+                .foregroundStyle(c.ink2)
+            ViewThatFits(in: .vertical) {
+                list
+                ScrollView { list }
+            }
+            .frame(maxHeight: 420)
+            PrimaryButton("Empezar") { finish(choices) }
+                .padding(.top, 20)
+        }
+    }
+
+    private var list: some View {
+        // Numbered as in the routine: "1A" and "1B" in a superset.
+        let positions = routinePositions(items)
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(rows) { row in
+                AppLabel("Ejercicio \(positions[row.id].number)\(positions[row.id].letter ?? "")").padding(.top, 20)
+                // Not the one its superset partner is doing.
+                ForEach(row.options.filter { $0.id == current(row.id) || $0.id != row.partner.map(current) }) {
+                    optionRow($0, in: row)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func optionRow(_ option: Exercise, in row: StartRow) -> some View {
+        let selected = option.id == current(row.id)
+        return Pressable(action: { tick(); choices[row.id] = option.id }, label: option.name) {
+            HStack(spacing: 12) {
+                AppIcon(option.equipment.icon, size: 22, color: c.ink2)
+                Text(option.name)
+                    .font(.text(17, selected ? .semibold : .medium))
+                    .foregroundStyle(c.ink)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if selected { AppIcon(.check, size: 22, color: c.mark) }
+            }
+            .frame(minHeight: 56)
+            .bottomRule(c.line)
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
 /// Calibración → Contador → Descanso → … → Resumen, driven by the
 /// controller's phase.
 struct WorkoutFlowScreen: View {
@@ -39,7 +134,9 @@ struct WorkoutFlowScreen: View {
 
     private func askToEnd() {
         guard let workout else { return }
-        let hasSets = !workout.records.isEmpty || workout.reps > 0
+        // While calibrating the board may still report an old count.
+        let hasSets = !workout.records.isEmpty
+            || ([.counting, .analyzing, .reviewing].contains(workout.phase) && workout.reps > 0)
         Task {
             let end = await confirm(
                 title: "¿Terminar entrenamiento?",
@@ -50,6 +147,23 @@ struct WorkoutFlowScreen: View {
                 cancelLabel: "Seguir"
             )
             if end && !closing { close() }
+        }
+    }
+
+    /// "Terminar": the exercise or the whole workout.
+    private func askToFinish() {
+        guard let workout else { return }
+        guard !workout.isFree else { return askToEnd() }
+        let options = workout.finishable
+        Task {
+            let choice: FinishChoice? = await OverlayCenter.shared.sheet { finish in
+                AnyView(FinishSheet(options: options, finish: finish))
+            }
+            switch choice {
+            case .exercise(let item): workout.finishExercise(item)
+            case .workout: askToEnd()
+            case nil: break
+            }
         }
     }
 
@@ -65,16 +179,20 @@ struct WorkoutFlowScreen: View {
                 let hit = workout.phase == .counting && workout.targetReached
                 Group {
                     switch workout.phase {
-                    case .calibrating: CalibrationView(workout: workout)
-                    case .counting: CounterView(workout: workout)
+                    case .calibrating: CalibrationView(workout: workout, onEnd: askToFinish)
+                    case .counting: CounterView(workout: workout, onEnd: askToFinish)
                     case .analyzing: AnalyzingView(workout: workout)
                     case .reviewing: ReviewView(workout: workout)
-                    case .resting: RestView(workout: workout, onChangeExercise: pickExercise, onEnd: askToEnd)
+                    case .resting: RestView(workout: workout, onChangeExercise: pickExercise, onEnd: askToFinish)
+                    case .transitioning: TransitionView(workout: workout, onEnd: askToFinish)
+                    case .manual:
+                        ManualSetView(workout: workout, onEnd: askToFinish)
+                            .id(workout.records.count)
                     case .finished: Color.clear
                     }
                 }
                 .background((hit ? c.hitBg : c.bg).ignoresSafeArea().animation(.linear(duration: 0.2), value: hit))
-                .onChange(of: workout.phase) { _, phase in
+                .onChange(of: workout.phase, initial: true) { _, phase in
                     if phase == .finished && !closing { close() }
                 }
             } else {
@@ -87,7 +205,7 @@ struct WorkoutFlowScreen: View {
             let controller: WorkoutController
             switch spec.kind {
             case .routine(let routine):
-                controller = WorkoutController(routine: routine, repository: repo, sensor: sensor,
+                controller = WorkoutController(routine: routine, choices: spec.choices, repository: repo, sensor: sensor,
                                                settings: settings)
             case .free(let exercise, let weightKg):
                 controller = WorkoutController(freeExercise: exercise, weightKg: weightKg,
@@ -97,10 +215,16 @@ struct WorkoutFlowScreen: View {
             controller.start()
         }
         .onChange(of: workout?.lastCaptureId) { _, id in
-            // Developer mode: right after the set, while it is fresh.
-            guard let id, let recorded = workout?.lastRecord?.reps else { return }
+            // Developer mode: right after the set, while it is fresh. Only for
+            // the set that closed this capture: a manual one has none.
+            guard let id, let workout, !workout.isManual, let last = workout.lastRecord else { return }
+            // In a superset the next exercise is already on screen: say which.
+            let done = workout.correctable.last
+            let title = done.flatMap { done in
+                done.letter.map { "\(setLabel($0, done.round, done.exercise)): ¿cuántas hiciste de verdad?" }
+            } ?? "¿Cuántas hiciste de verdad?"
             Task {
-                if let n = await askReps(title: "¿Cuántas hiciste de verdad?", initial: recorded, target: nil) {
+                if let n = await askReps(title: title, initial: last.reps, target: nil) {
                     DevCaptureStore.shared.update(id, trueReps: n)
                 }
             }
@@ -116,15 +240,44 @@ struct WorkoutFlowScreen: View {
     }
 }
 
+/// "A1 · Press de banca" in a superset, the plain name otherwise.
+private func setLabel(_ letter: String?, _ round: Int, _ exercise: Exercise) -> String {
+    letter.map { "\($0)\(round) · \(exercise.name)" } ?? exercise.name
+}
+
+/// "8 repeticiones · 60 kg".
+private func targetLine(_ reps: Int?, _ kg: Double?) -> String {
+    "\(reps ?? 0) repeticiones · " + (kg.map { "\(formatKg($0)) kg" } ?? "peso corporal")
+}
+
+/// Stack or plates: the gym's machine may not be loaded as the catalog says,
+/// and the counting profile depends on it.
+private struct LoadChips: View {
+    let workout: WorkoutController
+    let load: MachineLoad
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(MachineLoad.allCases, id: \.self) { option in
+                FillChip(label: option.label, selected: option == load, fontSize: 14) {
+                    if option != load { tick(); workout.setLoad(option) }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+}
+
 private struct CalibrationView: View {
     let workout: WorkoutController
+    let onEnd: () -> Void
     @Environment(SensorService.self) private var sensor
     @Environment(\.colors) private var c
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(workout.exercise.name)
+                Text(setLabel(workout.supersetLetter, workout.setNumber, workout.exercise))
                     .font(.text(16))
                     .foregroundStyle(c.ink2)
                     .lineLimit(1)
@@ -132,24 +285,17 @@ private struct CalibrationView: View {
                 SensorBadge()
             }
             .frame(height: 48)
-            if workout.swappableItem != nil {
-                HStack {
-                    SwapAlternativeAction(workout: workout)
-                    Spacer(minLength: 0)
+            if !workout.isFree {
+                FlowLayout(spacing: 20, runSpacing: 0) {
+                    if workout.swappableItem != nil { SwapAlternativeAction(workout: workout) }
+                    TextAction(label: "Registrar sin sensor", colorKey: \.ink, size: 14, underline: true) {
+                        workout.setManual(true)
+                    }
                 }
             }
             if let load = workout.exercise.load {
-                // The gym's machine may not be loaded as the catalog says;
-                // the counting profile depends on it.
-                HStack(spacing: 8) {
-                    ForEach(MachineLoad.allCases, id: \.self) { option in
-                        FillChip(label: option.label, selected: option == load, fontSize: 14) {
-                            if option != load { tick(); workout.setLoad(option) }
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.top, 8)
+                LoadChips(workout: workout, load: load)
+                    .padding(.top, 8)
             }
             FirmwareCheckBanner(workout: workout)
             VStack(spacing: 0) {
@@ -175,8 +321,12 @@ private struct CalibrationView: View {
                 }
                 Spacer(minLength: 0)
             }
+            if !workout.isFree {
+                TextAction(label: workout.isFree ? "Terminar entrenamiento" : "Terminar", action: onEnd)
+                    .frame(maxWidth: .infinity)
+            }
         }
-        .padding(EdgeInsets(top: 0, leading: kGutter, bottom: 40, trailing: kGutter))
+        .padding(EdgeInsets(top: 0, leading: kGutter, bottom: workout.isFree ? 40 : 24, trailing: kGutter))
     }
 }
 
@@ -194,6 +344,7 @@ private struct CalibrationTrack: View {
 
 private struct CounterView: View {
     let workout: WorkoutController
+    let onEnd: () -> Void
     @Environment(SensorService.self) private var sensor
     @Environment(\.colors) private var c
     @State private var lastAngle = 0.0
@@ -219,17 +370,18 @@ private struct CounterView: View {
                         .frame(height: 44)
                         .overlay(RoundedRectangle(cornerRadius: kRadius).strokeBorder(c.control, lineWidth: 1))
                 }
+                TextAction(label: "Terminar", size: 15, action: onEnd)
                 Spacer()
                 SensorBadge()
             }
             .frame(height: 48)
             if !workout.isFree {
                 Spacer().frame(height: 20)
-                Text(workout.exercise.name)
+                Text(setLabel(workout.supersetLetter, workout.setNumber, workout.exercise))
                     .font(.text(20, .medium))
                     .foregroundStyle(c.ink)
                 Spacer().frame(height: 4)
-                Text("Serie \(workout.setNumber) de \(workout.totalSets ?? 0) · objetivo \(workout.targetReps ?? 0)")
+                Text("\(workout.supersetLetter == nil ? "Serie" : "Ronda") \(workout.setNumber) de \(workout.totalSets ?? 0) · objetivo \(workout.targetReps ?? 0)")
                     .font(.text(20))
                     .foregroundStyle(c.ink2)
             }
@@ -605,12 +757,19 @@ private struct RestView: View {
     let onChangeExercise: () -> Void
     let onEnd: () -> Void
     @Environment(\.colors) private var c
+    /// Record picked with the A/B chips; nil means the last one.
+    @State private var pickedRecord: Int?
 
     var body: some View {
-        let last = workout.lastRecord
+        // After a superset round both sets can be corrected.
+        let round = workout.isFree ? [] : workout.correctable
+        let picked = round.first { $0.id == pickedRecord } ?? round.last
+        let onLast = picked == nil || picked?.id == round.last?.id
+        let hasChips = round.count > 1
+        let last = picked?.record ?? workout.lastRecord
         let next = workout.next
         let total = workout.restTotal
-        let velocity = workout.lastSetVelocity
+        let velocity = last?.meanVelocity
 
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -618,6 +777,8 @@ private struct RestView: View {
                     .font(.text(20, .medium))
                     .foregroundStyle(c.ink)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                // Free training has it at the bottom.
+                if !workout.isFree { TextAction(label: "Terminar", size: 15, action: onEnd) }
                 SensorBadge()
             }
             .frame(height: 48)
@@ -650,6 +811,19 @@ private struct RestView: View {
                 Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity)
+            if hasChips {
+                HStack(spacing: 8) {
+                    ForEach(round) { entry in
+                        FillChip(label: setLabel(entry.letter, entry.round, entry.exercise),
+                                 selected: entry.id == picked?.id, fontSize: 14) {
+                            if entry.id != picked?.id { tick(); pickedRecord = entry.id }
+                        }
+                        .accessibilityHint("Muestra esta serie para corregirla")
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.bottom, 12)
+            }
             StatPair {
                 StatCell(label: "Repeticiones") {
                     HStack(alignment: .lastTextBaseline, spacing: 10) {
@@ -658,12 +832,16 @@ private struct RestView: View {
                         // set that came up short should be recorded as it was.
                         if let last {
                             TextAction(label: "Corregir", size: 14, underline: true) {
-                                Task {
-                                    if let reps = await askReps(
-                                        title: "\(workout.exercise.name) · serie \(last.setNumber)",
-                                        initial: last.reps, target: last.targetReps
-                                    ) {
-                                        workout.setLastReps(reps)
+                                if let picked {
+                                    correctReps(picked, workout: workout)
+                                } else {
+                                    Task {
+                                        if let reps = await askReps(
+                                            title: "\(workout.exercise.name) · serie \(last.setNumber)",
+                                            initial: last.reps, target: last.targetReps
+                                        ) {
+                                            workout.setLastReps(reps)
+                                        }
                                     }
                                 }
                             }
@@ -675,43 +853,51 @@ private struct RestView: View {
                     NumberWithUnit(value: velocity.map(formatVelocity) ?? "—", unit: velocity == nil ? nil : "m/s")
                 }
             }
-            if let note = workout.analysisNote {
+            if onLast, let note = workout.analysisNote {
                 Text(note.message)
                     .font(.text(13))
                     .foregroundStyle(c.ink2)
                     .padding(.top, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let trace = last?.trace {
+            if !hasChips, let trace = last?.trace {
                 // The set just done, one wave per rep. The big clock above
-                // shrinks to make room.
+                // shrinks to make room. The A/B chips take its place.
                 TraceChart(trace: trace, height: 44)
                     .padding(.top, 14)
             }
             HStack {
                 AppLabel("Peso usado").frame(maxWidth: .infinity, alignment: .leading)
-                WeightStepper(valueKg: last?.weightKg, large: false) { workout.setLastWeight($0) }
+                WeightStepper(valueKg: last?.weightKg, large: false) { kg in
+                    if let picked {
+                        workout.setWeight(kg, record: picked.id)
+                    } else {
+                        workout.setLastWeight(kg)
+                    }
+                }
             }
             .frame(height: 96)
-            SensitivityControl(workout: workout)
-                .padding(.bottom, 16)
+            // It belongs to the exercise of the last set, counted by the sensor.
+            if onLast && (picked.map { $0.exercise.id == workout.exercise.id } ?? true) && !workout.isManual {
+                SensitivityControl(workout: workout)
+                    .padding(.bottom, 16)
+            }
             if workout.isFree {
                 PrimaryButton("Siguiente serie", action: workout.startNextSet)
                 Spacer().frame(height: 12)
                 SecondaryButton("Cambiar ejercicio", action: onChangeExercise)
-                TextAction(label: "Terminar entrenamiento", action: onEnd)
+                TextAction(label: workout.isFree ? "Terminar entrenamiento" : "Terminar", action: onEnd)
                     .frame(maxWidth: .infinity)
             } else if let next {
                 Rule()
                 Spacer().frame(height: 24)
                 AppLabel("Sigue")
                 Spacer().frame(height: 6)
-                Text("\(next.exercise.name) · serie \(next.setNumber) de \(next.totalSets ?? 0)")
+                Text("\(setLabel(next.letter, next.setNumber, next.exercise)) · \(next.letter == nil ? "serie" : "ronda") \(next.setNumber) de \(next.totalSets ?? 0)")
                     .font(.text(20, .medium))
                     .foregroundStyle(c.ink)
                 Spacer().frame(height: 6)
-                Text("\(next.targetReps ?? 0) repeticiones · "
-                    + (next.weightKg == nil ? "peso corporal" : "\(formatKg(next.weightKg!)) kg"))
+                Text(targetLine(next.targetReps, next.weightKg))
                     .font(.text(16))
                     .foregroundStyle(c.ink2)
                 if workout.swappableItem != nil {
@@ -719,7 +905,9 @@ private struct RestView: View {
                 }
                 Spacer().frame(height: 12)
                 HStack {
-                    Text("Empieza sola al terminar el descanso.")
+                    Text(next.needsReady
+                        ? (workout.nextIsManual ? "La siguiente serie va sin sensor." : "Mueve el sensor para la siguiente serie.")
+                        : "Empieza sola al terminar el descanso.")
                         .font(.text(13))
                         .foregroundStyle(c.ink3)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -743,6 +931,384 @@ private struct RestView: View {
     }
 }
 
+// MARK: - Supersets
+
+/// "Corregir" for one set of the round, by its record index: the rest can end
+/// while the sheet is open.
+@MainActor
+private func correctReps(_ entry: Correctable, workout: WorkoutController) {
+    let title = entry.letter == nil
+        ? "\(entry.exercise.name) · serie \(entry.record.setNumber)"
+        : setLabel(entry.letter, entry.round, entry.exercise)
+    Task {
+        if let reps = await askReps(title: title, initial: entry.record.reps, target: entry.record.targetReps) {
+            workout.setReps(reps, record: entry.id)
+        }
+    }
+}
+
+/// Moving the sensor to the other exercise of the superset. Nothing starts
+/// until the user says the sensor is in place.
+private struct TransitionView: View {
+    let workout: WorkoutController
+    let onEnd: () -> Void
+    @Environment(\.colors) private var c
+    /// The set whose reps and weight are open for correction.
+    @State private var correcting: Int?
+
+    private var manual: Bool { workout.nextIsManual }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack {
+                        Text("Cambio de ejercicio")
+                            .font(.text(20, .medium))
+                            .foregroundStyle(c.ink)
+                            .accessibilityAddTraits(.isHeader)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        SensorBadge()
+                    }
+                    .frame(height: 48)
+                    ForEach(workout.correctable) { doneRow($0) }
+                    if let note = workout.analysisNote {
+                        Text(note.message)
+                            .font(.text(13))
+                            .foregroundStyle(c.ink2)
+                            .padding(.top, 10)
+                    }
+                    if let next = workout.next { nextBlock(next) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(EdgeInsets(top: 0, leading: kGutter, bottom: 16, trailing: kGutter))
+            }
+            PrimaryButton(manual ? "Empezar" : "Sensor listo", action: workout.readyForNext)
+                .padding(EdgeInsets(top: 12, leading: kGutter, bottom: 24, trailing: kGutter))
+        }
+        .onAppear { tick() }
+    }
+
+    private func doneRow(_ entry: Correctable) -> some View {
+        let label = setLabel(entry.letter, entry.round, entry.exercise)
+        let open = correcting == entry.id
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label)
+                        .font(.text(16))
+                        .foregroundStyle(c.ink)
+                        .lineLimit(2)
+                    Text(entry.record.targetReps.map { "\(entry.record.reps) / \($0) repeticiones" }
+                        ?? "\(entry.record.reps) repeticiones")
+                        .font(.text(15))
+                        .foregroundStyle(c.ink2)
+                    Text(entry.record.weightKg.map { "\(formatKg($0)) kg" } ?? "Peso corporal")
+                        .font(.text(15))
+                        .foregroundStyle(c.ink2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                TextAction(label: open ? "Listo" : "Corregir", size: 14, underline: true) {
+                    correcting = open ? nil : entry.id
+                }
+                .accessibilityLabel(open ? "Cerrar corrección de \(label)" : "Corregir \(label)")
+            }
+            .frame(minHeight: 56)
+            if open {
+                HStack {
+                    AppLabel("Repeticiones").frame(maxWidth: .infinity, alignment: .leading)
+                    CountStepper(value: entry.record.reps) { workout.setReps($0, record: entry.id) }
+                }
+                .padding(.vertical, 8)
+                HStack {
+                    AppLabel("Peso usado").frame(maxWidth: .infinity, alignment: .leading)
+                    WeightStepper(valueKg: entry.record.weightKg, large: false) {
+                        workout.setWeight($0, record: entry.id)
+                    }
+                }
+                .padding(.vertical, 8)
+            }
+        }
+        .padding(.vertical, 6)
+        .bottomRule(c.line)
+    }
+
+    @ViewBuilder
+    private func nextBlock(_ next: PlannedSet) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Only right after A: B after a rest, or after a skip, is not.
+            AppLabel(next.letter == "B" && workout.correctable.last?.letter == "A"
+                && workout.correctable.last?.round == next.setNumber ? "Sigue · sin descanso" : "Sigue")
+            Spacer().frame(height: 6)
+            Text(setLabel(next.letter, next.setNumber, next.exercise))
+                .font(.text(32, .medium))
+                .foregroundStyle(c.ink)
+            Spacer().frame(height: 6)
+            Text(targetLine(next.targetReps, next.weightKg))
+                .font(.text(18))
+                .foregroundStyle(c.ink2)
+        }
+        .padding(.top, 24)
+        .accessibilityElement(children: .combine)
+        if !manual {
+            VStack(alignment: .leading, spacing: 10) {
+                AppLabel("Coloca el sensor:")
+                HStack(spacing: 14) {
+                    AppIcon(next.exercise.placement.icon, size: 40, color: c.ink)
+                        .accessibilityHidden(true)
+                    Text(next.exercise.placementNote)
+                        .font(.text(18))
+                        .foregroundStyle(c.ink)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.top, 24)
+            .accessibilityElement(children: .combine)
+            if let load = next.exercise.load {
+                LoadChips(workout: workout, load: load)
+                    .padding(.top, 16)
+            }
+        }
+        if workout.swappableItem != nil {
+            SwapAlternativeAction(workout: workout)
+                .padding(.top, 8)
+        }
+        Pressable(action: { toggleManual(next) }, label: "Registrar sin sensor") {
+            HStack(spacing: 12) {
+                Text("Registrar sin sensor")
+                    .font(.text(17))
+                    .foregroundStyle(c.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                // The whole row is the target.
+                AppSwitch(value: manual) { _ in }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: 64)
+        }
+        .accessibilityValue(manual ? "Activado" : "Desactivado")
+        .accessibilityAddTraits(.isToggle)
+        .topRule(c.line)
+        .bottomRule(c.line)
+        .padding(.top, 12)
+        SecondaryButton("No puedo hacerlo ahora", action: cannotDoNow)
+            .padding(.top, 20)
+        TextAction(label: workout.isFree ? "Terminar entrenamiento" : "Terminar", action: onEnd)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 8)
+    }
+
+    private func toggleManual(_ next: PlannedSet) {
+        tick()
+        workout.setManual(!manual)
+    }
+
+    /// A dialog may outlive the set it was about.
+    private func isStillNext(_ planned: PlannedSet) -> Bool {
+        workout.phase == .transitioning && workout.next?.itemIndex == planned.itemIndex
+            && workout.next?.setNumber == planned.setNumber
+    }
+
+    private func cannotDoNow() {
+        guard let next = workout.next else { return }
+        let name = next.letter.map { "\($0)\(next.setNumber)" } ?? next.exercise.name
+        let swappable = workout.swappableItem != nil
+        let canSplit = workout.canSplit
+        Task {
+            let choice: CannotDoChoice? = await OverlayCenter.shared.sheet { finish in
+                AnyView(CannotDoSheet(name: name, swappable: swappable, canSplit: canSplit, finish: finish))
+            }
+            guard let choice, isStillNext(next) else { return }
+            switch choice {
+            case .alternative:
+                await swapAlternative(workout)
+            case .skip:
+                let skip = await confirm(title: "¿Saltar \(name)?", message: "No se guarda esta serie.",
+                                         confirmLabel: "Saltar")
+                if skip && isStillNext(next) { workout.skipNext() }
+            case .split:
+                if workout.canSplit { workout.splitSuperset() }
+            }
+        }
+    }
+}
+
+private enum CannotDoChoice { case alternative, skip, split }
+
+private enum FinishChoice {
+    case exercise(Int)
+    case workout
+}
+
+/// "Terminar": which exercise, or the whole workout.
+private struct FinishSheet: View {
+    let options: [Finishable]
+    let finish: (FinishChoice?) -> Void
+    @Environment(\.colors) private var c
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("¿Qué quieres terminar?")
+                .font(.text(22, .semibold))
+                .foregroundStyle(c.ink)
+                .accessibilityAddTraits(.isHeader)
+            Spacer().frame(height: 12)
+            ForEach(options) { option in
+                row("Terminar \(option.letter.map { "\($0) · " } ?? "")\(option.exercise.name)",
+                    "No se hacen las series que faltan. Sigue el resto de la rutina.",
+                    .exercise(option.id))
+            }
+            row("Terminar entrenamiento", "Se guardan las series que ya hiciste.", .workout)
+            TextAction(label: "Cancelar") { finish(nil) }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 8)
+        }
+    }
+
+    private func row(_ title: String, _ detail: String, _ choice: FinishChoice) -> some View {
+        Pressable(action: { finish(choice) }) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.text(17, .medium)).foregroundStyle(c.ink)
+                Text(detail).font(.text(14)).foregroundStyle(c.ink2)
+            }
+            .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+            .bottomRule(c.line)
+        }
+    }
+}
+
+private struct CannotDoSheet: View {
+    let name: String
+    let swappable: Bool
+    let canSplit: Bool
+    let finish: (CannotDoChoice?) -> Void
+    @Environment(\.colors) private var c
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("No puedo hacerlo ahora")
+                .font(.text(22, .semibold))
+                .foregroundStyle(c.ink)
+                .accessibilityAddTraits(.isHeader)
+            Spacer().frame(height: 12)
+            if swappable { row("Cambiar por alternativa", "Mismas series y repeticiones.", .alternative) }
+            row("Saltar \(name)", "No se guarda esta serie.", .skip)
+            if canSplit { row("Separar biserie", "Solo por hoy: cada ejercicio sigue por su cuenta.", .split) }
+            TextAction(label: "Cancelar") { finish(nil) }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 8)
+        }
+    }
+
+    private func row(_ title: String, _ detail: String, _ choice: CannotDoChoice) -> some View {
+        Pressable(action: { finish(choice) }) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.text(17, .medium)).foregroundStyle(c.ink)
+                Text(detail).font(.text(14)).foregroundStyle(c.ink2)
+            }
+            .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+            .bottomRule(c.line)
+        }
+    }
+}
+
+/// A set of an exercise done without the sensor: the user says how many.
+private struct ManualSetView: View {
+    let workout: WorkoutController
+    let onEnd: () -> Void
+    @Environment(\.colors) private var c
+    @State private var reps: Int?
+    /// Outer nil: untouched, the planned weight stays.
+    @State private var weight: Double??
+
+    private static let maxReps = 999
+
+    var body: some View {
+        let current = reps ?? workout.targetReps ?? 0
+        let kg: Double? = weight ?? workout.weightKg
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    AppLabel("Sin sensor")
+                        .frame(height: 48)
+                    Text(setLabel(workout.supersetLetter, workout.setNumber, workout.exercise))
+                        .font(.text(32, .medium))
+                        .foregroundStyle(c.ink)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer().frame(height: 6)
+                    Text("\(workout.supersetLetter == nil ? "Serie" : "Ronda") \(workout.setNumber) de \(workout.totalSets ?? 0) · objetivo \(workout.targetReps ?? 0)")
+                        .font(.text(18))
+                        .foregroundStyle(c.ink2)
+                    AppLabel("Repeticiones")
+                        .padding(.top, 32)
+                    HStack(spacing: 8) {
+                        stepButton(.minus, "Quitar una repetición", current > 0 ? { reps = current - 1 } : nil)
+                        Pressable(action: typeReps, label: "\(current) repeticiones. Toca para escribirlas.") {
+                            Text("\(current)")
+                                .font(.number(120))
+                                .foregroundStyle(c.ink)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.4)
+                                .underline(color: c.control)
+                                .frame(maxWidth: .infinity, minHeight: 136)
+                        }
+                        stepButton(.plus, "Sumar una repetición",
+                                   current < Self.maxReps ? { reps = current + 1 } : nil)
+                    }
+                    .padding(.top, 8)
+                    HStack {
+                        AppLabel("Peso usado").frame(maxWidth: .infinity, alignment: .leading)
+                        WeightStepper(valueKg: kg, large: false) { weight = .some($0) }
+                    }
+                    .frame(height: 96)
+                    .topRule(c.line)
+                    .padding(.top, 16)
+                    TextAction(label: "Usar el sensor", action: {
+                        if let weight { workout.setPlannedWeight(weight) }
+                        workout.setManual(false)
+                    })
+                        .frame(maxWidth: .infinity)
+                    TextAction(label: workout.isFree ? "Terminar entrenamiento" : "Terminar", action: onEnd)
+                        .frame(maxWidth: .infinity)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(EdgeInsets(top: 0, leading: kGutter, bottom: 16, trailing: kGutter))
+            }
+            PrimaryButton("Guardar serie", action: save)
+                .padding(EdgeInsets(top: 12, leading: kGutter, bottom: 24, trailing: kGutter))
+        }
+    }
+
+    private func save() {
+        guard workout.phase == .manual else { return }
+        let index = workout.records.count
+        workout.finishManualSet(reps: reps ?? workout.targetReps ?? 0)
+        // The set is stored with the planned weight; correct it if changed.
+        if let weight, workout.records.indices.contains(index), workout.records[index].weightKg != weight {
+            workout.setWeight(weight, record: index)
+        }
+    }
+
+    private func typeReps() {
+        Task {
+            if let n = await askCount(title: "Repeticiones", initial: reps ?? workout.targetReps ?? 0,
+                                      min: 0, max: Self.maxReps) {
+                reps = n
+            }
+        }
+    }
+
+    private func stepButton(_ icon: AppIconKind, _ label: String, _ action: (() -> Void)?) -> some View {
+        Pressable(action: action.map { step in { tick(); step() } }, label: label) {
+            AppIcon(icon, size: 28, color: c.ink)
+                .frame(width: 72, height: 72)
+                .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
+                .opacity(action == nil ? 0.4 : 1)
+        }
+    }
+}
+
 // MARK: - Alternatives
 
 /// "Cambiar por alternativa": in a routine, do one of the item's
@@ -753,13 +1319,16 @@ private struct SwapAlternativeAction: View {
 
     var body: some View {
         TextAction(label: "Cambiar por alternativa", colorKey: \.ink, size: 14, underline: true) {
-            guard let target = workout.swappableItem else { return }
-            Task {
-                if let picked = await askAlternative(options: target.options, currentId: target.currentId) {
-                    workout.chooseAlternative(picked, forItem: target.index)
-                }
-            }
+            Task { await swapAlternative(workout) }
         }
+    }
+}
+
+@MainActor
+private func swapAlternative(_ workout: WorkoutController) async {
+    guard let target = workout.swappableItem else { return }
+    if let picked = await askAlternative(options: target.options, currentId: target.currentId) {
+        workout.chooseAlternative(picked, forItem: target.index)
     }
 }
 

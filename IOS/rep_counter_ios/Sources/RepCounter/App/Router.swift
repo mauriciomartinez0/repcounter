@@ -15,6 +15,8 @@ struct WorkoutSpec: Hashable {
 
     let id = UUID()
     let kind: Kind
+    /// Alternatives picked before starting: exercise id by the item's index.
+    var choices: [Int: String] = [:]
 }
 
 struct PickerRequest: Hashable {
@@ -34,7 +36,9 @@ enum Route: Hashable {
     case routineLibrary
     /// A program of the library, by id.
     case libraryProgram(String)
-    case exerciseDetail(Exercise)
+    /// `options`: the exercise and its alternatives, when it comes from a
+    /// routine item that has some.
+    case exerciseDetail(Exercise, options: [Exercise] = [])
     case picker(PickerRequest)
     case workout(WorkoutSpec)
     case summary(WorkoutSession, justFinished: Bool)

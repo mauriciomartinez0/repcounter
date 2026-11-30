@@ -282,6 +282,10 @@ struct RoutineItem: Hashable {
         didSet { alternativeIds = Self.clean(alternativeIds, main: exerciseId) }
     }
 
+    /// Superset: the two adjacent items of a routine with the same number
+    /// (1...50) are done in alternation. Nil is a normal item.
+    var supersetGroup: Int?
+
     /// The main exercise first, then the alternatives.
     var optionIds: [String] { [exerciseId] + alternativeIds }
 
@@ -300,17 +304,19 @@ struct RoutineItem: Hashable {
             "weightKg": orNull(weightKg),
             "restSeconds": restSeconds,
             "alternativeIds": alternativeIds,
+            "supersetGroup": orNull(supersetGroup),
         ]
     }
 
     init(exerciseId: String, sets: Int = 3, reps: Int = 10, weightKg: Double? = nil, restSeconds: Int = 90,
-         alternativeIds: [String] = []) {
+         alternativeIds: [String] = [], supersetGroup: Int? = nil) {
         self.exerciseId = exerciseId
         self.sets = sets
         self.reps = reps
         self.weightKg = weightKg
         self.restSeconds = restSeconds
         self.alternativeIds = Self.clean(alternativeIds, main: exerciseId)
+        self.supersetGroup = supersetGroup
     }
 
     init(json j: JSON) throws {
@@ -322,6 +328,30 @@ struct RoutineItem: Hashable {
         // Absent in routines saved before alternatives existed.
         alternativeIds = Self.clean((j["alternativeIds"] as? [Any])?.compactMap { $0 as? String } ?? [],
                                     main: exerciseId)
+        // Absent in routines saved before supersets existed.
+        supersetGroup = jsonInt(j["supersetGroup"])
+    }
+}
+
+extension Array where Element == RoutineItem {
+    /// The other item of the superset; nil if the item is not in a valid pair.
+    func partner(of index: Int) -> Int? {
+        supersetPartner(of: index, in: map(\.supersetGroup))
+    }
+
+    /// Groups that are not exactly two adjacent items are dissolved, the rest renumbered 1...
+    func normalizedSupersets() -> [RoutineItem] {
+        var result = self
+        var group = 0
+        for i in indices {
+            guard let other = partner(of: i) else {
+                result[i].supersetGroup = nil
+                continue
+            }
+            if i < other { group += 1 }
+            result[i].supersetGroup = group
+        }
+        return result
     }
 }
 
@@ -335,11 +365,15 @@ struct Routine: Hashable, Identifiable {
     var editedAt: Date?
 
     /// Rough length: about a minute per set (work plus setup), the planned
-    /// rest, and five minutes to warm up and move between stations.
+    /// rest, and five minutes to warm up and move between stations. In the
+    /// paired rounds of a superset only B's rest counts.
     var estimatedMinutes: Int {
         var seconds = 300
-        for item in items {
+        for (i, item) in items.enumerated() {
             seconds += item.sets * (60 + item.restSeconds)
+            if let b = items.partner(of: i), i < b {
+                seconds -= min(item.sets, items[b].sets) * item.restSeconds
+            }
         }
         let minutes = Double(seconds) / 60
         return min(600, max(5, Int((minutes / 5).rounded()) * 5))

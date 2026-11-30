@@ -240,9 +240,13 @@ struct ExerciseBrowser: View {
 /// "Empezar" opens a free workout with this exercise from either tab.
 struct ExerciseDetailScreen: View {
     let exercise: Exercise
+    /// The exercise and its alternatives in the routine it was opened from.
+    var options: [Exercise] = []
     @Environment(GymRepository.self) private var repo
     @Environment(SensorService.self) private var sensor
     @Environment(\.colors) private var c
+    /// The alternative picked; nil means `exercise`.
+    @State private var pickedId: String?
     @State private var weight: Double?
     @State private var didSetup = false
     @State private var tab = Tab.setup
@@ -260,7 +264,35 @@ struct ExerciseDetailScreen: View {
 
     /// The exercise as the repository has it now, so a change of load
     /// (stack or plates) shows up right away.
-    private var current: Exercise { repo.exercise(exercise.id) ?? exercise }
+    private var current: Exercise {
+        let picked = options.first { $0.id == pickedId } ?? exercise
+        return repo.exercise(picked.id) ?? picked
+    }
+
+    private func pick(_ option: Exercise) {
+        guard option.id != current.id else { return }
+        tick()
+        pickedId = option.id
+        resetWeight()
+    }
+
+    private func resetWeight() {
+        weight = repo.lastWeight(current.id) ?? (current.equipment == .bodyweight ? nil : 20)
+    }
+
+    /// Names can be long, so the chips scroll sideways.
+    private var optionChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(options) { option in
+                    FillChip(label: option.name, selected: option.id == current.id, fontSize: 14) { pick(option) }
+                }
+            }
+            .padding(.horizontal, kGutter)
+        }
+        .accessibilityLabel("Elige cuál hacer")
+        .padding(.top, 10)
+    }
 
     var body: some View {
         let favorite = repo.favoriteIds.contains(current.id)
@@ -274,90 +306,113 @@ struct ExerciseDetailScreen: View {
                 Spacer().frame(width: 8)
             }
             VStack(alignment: .leading, spacing: 0) {
-                Spacer().frame(height: 8)
                 Text(current.name)
-                    .font(.text(36, .medium))
+                    .font(.text(26, .medium))
                     .foregroundStyle(c.ink)
-                Spacer().frame(height: 6)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
                 Text("\(current.muscleGroup.label) · \(current.equipment.label)")
-                    .font(.text(16))
+                    .font(.text(14))
                     .foregroundStyle(c.ink2)
-                Spacer().frame(height: 20)
-                TabSwitch(tabs: Tab.allCases, selected: tab, label: \.label) { tab = $0 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, kGutter)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    switch tab {
-                    case .setup: setup
-                    case .tutorial: tutorial
+            if options.count > 1 { optionChips }
+            TabSwitch(tabs: Tab.allCases, selected: tab, label: \.label) { tab = $0 }
+                .padding(EdgeInsets(top: 4, leading: kGutter, bottom: 0, trailing: kGutter))
+            // Everything on one screen; it only scrolls where it cannot fit.
+            Group {
+                switch tab {
+                case .setup:
+                    ViewThatFits(in: .vertical) {
+                        setup
+                        ScrollView { setup }
+                    }
+                case .tutorial:
+                    ViewThatFits(in: .vertical) {
+                        tutorial(demoHeight: 210, textSize: 16)
+                        tutorial(demoHeight: 170, textSize: 14)
+                        tutorial(demoHeight: 130, textSize: 13)
+                        ScrollView { tutorial(demoHeight: 170, textSize: 14) }
                     }
                 }
-                .padding(.horizontal, kGutter)
             }
-            // A fresh scroll position for each tab.
-            .id(tab)
-            PrimaryButton("Empezar") {
+            .frame(maxHeight: .infinity, alignment: .top)
+            // A fresh scroll position for each tab and exercise.
+            .id("\(current.id) \(tab.label)")
+            PrimaryButton("Empezar", height: 60) {
                 startWorkout(WorkoutSpec(kind: .free(current, weightKg: weight)), sensor: sensor)
             }
-            .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 32, trailing: kGutter))
+            .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 12, trailing: kGutter))
         }
         .onAppear {
             guard !didSetup else { return }
             didSetup = true
-            weight = repo.lastWeight(current.id) ?? (current.equipment == .bodyweight ? nil : 20)
+            resetWeight()
         }
     }
 
-    @ViewBuilder private var setup: some View {
-        let hasHistory = repo.lastWeight(current.id) != nil
-        if let load = current.load {
-            Spacer().frame(height: 24)
-            AppLabel("Cómo se carga la máquina")
-            Spacer().frame(height: 12)
-            MachineLoadPicker(load: load) { repo.setLoad($0, for: current.id) }
+    private var setup: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let load = current.load {
+                MachineLoadPicker(load: load) { repo.setLoad($0, for: current.id) }
+                    .padding(.top, 10)
+            }
+            AppLabel("Dónde va el sensor")
+                .padding(.top, 12)
+            // Takes the height the rest leaves.
+            SensorDiagram(exercise: current)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 84, idealHeight: 84, maxHeight: 200)
+                .padding(.top, 6)
+            HStack(alignment: .top, spacing: 10) {
+                AppIcon(current.placement.icon, size: 22)
+                (Text("\(current.placement.label). ").font(.text(15, .semibold)).foregroundColor(c.ink)
+                    + Text(current.placementNote).font(.text(15)).foregroundColor(c.ink2))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.top, 8)
+            if current.onWeightStack {
+                TextAction(label: "¿No se puede arriba?", size: 14, underline: true) {
+                    Task {
+                        let _: Bool? = await OverlayCenter.shared.sheet { _ in AnyView(StackSideMountNote()) }
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                AppLabel(repo.lastWeight(current.id) == nil ? "Peso" : "Peso · última vez")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                WeightStepper(valueKg: weight, large: false) { weight = $0 }
+            }
+            .frame(height: 64)
+            .padding(.top, 4)
         }
-        Spacer().frame(height: current.load == nil ? 24 : 32)
-        AppLabel("Dónde va el sensor")
-        Spacer().frame(height: 12)
-        SensorDiagram(exercise: current)
-        Spacer().frame(height: 16)
-        HStack(alignment: .top, spacing: 12) {
-            AppIcon(current.placement.icon, size: 28)
-            (Text("\(current.placement.label). ").font(.text(17, .semibold)).foregroundColor(c.ink)
-                + Text(current.placementNote).font(.text(17)).foregroundColor(c.ink2))
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        if current.onWeightStack {
-            Spacer().frame(height: 16)
-            StackSideMountNote()
-        }
-        Spacer().frame(height: 32)
-        AppLabel(hasHistory ? "Peso · última vez" : "Peso")
-        Spacer().frame(height: 12)
-        WeightStepper(valueKg: weight) { weight = $0 }
-        Spacer().frame(height: 24)
+        .padding(.horizontal, kGutter)
     }
 
-    @ViewBuilder private var tutorial: some View {
+    private func tutorial(demoHeight: CGFloat, textSize: CGFloat) -> some View {
         let demo = ExerciseDemoView.available(current)
-        if demo {
-            Spacer().frame(height: 24)
-            ExerciseDemoView(exercise: current)
+        return VStack(alignment: .leading, spacing: 0) {
+            if demo {
+                ExerciseDemoView(exercise: current)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: demoHeight)
+                    .padding(.top, 10)
+            }
+            if !current.tutorialSteps.isEmpty {
+                StepsList(steps: current.tutorialSteps, textSize: textSize)
+                    .padding(.top, 6)
+            }
+            if !demo && current.tutorialSteps.isEmpty {
+                Text("Este ejercicio todavía no tiene tutorial.")
+                    .font(.text(16))
+                    .foregroundStyle(c.ink2)
+                    .padding(.top, 16)
+            }
         }
-        if !current.tutorialSteps.isEmpty {
-            Spacer().frame(height: demo ? 32 : 24)
-            AppLabel("Cómo hacerlo")
-            Spacer().frame(height: 8)
-            StepsList(steps: current.tutorialSteps)
-        }
-        if !demo && current.tutorialSteps.isEmpty {
-            Spacer().frame(height: 24)
-            Text("Este ejercicio todavía no tiene tutorial.")
-                .font(.text(17))
-                .foregroundStyle(c.ink2)
-        }
-        Spacer().frame(height: 24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, kGutter)
     }
 }
 
@@ -369,16 +424,17 @@ struct MachineLoadPicker: View {
     @Environment(\.colors) private var c
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
+                AppLabel("Carga")
+                Spacer(minLength: 0)
                 ForEach(MachineLoad.allCases, id: \.self) { option in
-                    FillChip(label: option.label, selected: option == load,
+                    FillChip(label: option.label, selected: option == load, fontSize: 14,
                              action: { if option != load { tick(); onChanged(option) } })
                 }
             }
-            Text("Elige la de tu gimnasio: con pila el sensor sigue la altura de las placas; "
-                 + "con discos, el giro del brazo de la máquina.")
-                .font(.text(14))
+            Text("Con pila el sensor sigue la altura de las placas; con discos, el giro del brazo.")
+                .font(.text(12))
                 .foregroundStyle(c.ink2)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -449,6 +505,7 @@ struct ExercisePickerScreen: View {
 /// Numbered steps ("Cómo hacerlo").
 struct StepsList: View {
     let steps: [String]
+    var textSize: CGFloat = 16
     @Environment(\.colors) private var c
 
     var body: some View {
@@ -456,16 +513,16 @@ struct StepsList: View {
             ForEach(Array(steps.enumerated()), id: \.offset) { i, step in
                 HStack(alignment: .top, spacing: 0) {
                     Text("\(i + 1)")
-                        .font(.number(26))
+                        .font(.number(textSize + 3))
                         .foregroundStyle(c.ink3)
-                        .frame(width: 32, alignment: .leading)
+                        .frame(width: 24, alignment: .leading)
                     Text(step)
-                        .font(.text(17))
+                        .font(.text(textSize))
                         .foregroundStyle(c.ink)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.vertical, 16)
+                .padding(.vertical, textSize > 15 ? 7 : 4)
                 .bottomRule(c.line, visible: i != steps.count - 1)
             }
         }

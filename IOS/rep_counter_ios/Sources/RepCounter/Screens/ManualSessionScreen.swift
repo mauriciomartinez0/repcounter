@@ -34,15 +34,24 @@ struct ManualSessionScreen: View {
     private var routine: Routine? { routineId.flatMap(repo.routine) }
 
     /// The routine's plan as done sets: every set at its planned reps and
-    /// weight, to adjust what changed.
+    /// weight, to adjust what changed. In the order they are done (A1, B1,
+    /// A2, B2 in a superset).
     private func planSets(_ routine: Routine) -> [SetRecord] {
-        routine.items.flatMap { item in
-            (1...max(1, item.sets)).map { n in
-                SetRecord(exerciseId: item.exerciseId, setNumber: min(100, n), reps: item.reps,
-                          targetReps: item.reps, weightKg: item.weightKg, meanVelocity: nil,
-                          rangeDegrees: nil, completedAt: startedAt)
-            }
+        let items = routine.items.normalizedSupersets()
+        var sequencer = WorkoutSequencer(items: items.map {
+            SequenceItem(sets: max(1, $0.sets), group: $0.supersetGroup)
+        })
+        var planned: [SetRecord] = []
+        while let i = sequencer.nextItem {
+            let item = items[i]
+            planned.append(SetRecord(
+                exerciseId: item.exerciseId, setNumber: min(100, sequencer.round(of: i)), reps: item.reps,
+                targetReps: item.reps, weightKg: item.weightKg, meanVelocity: nil,
+                rangeDegrees: nil, completedAt: startedAt
+            ))
+            sequencer.complete(i)
         }
+        return planned
     }
 
     private func choose(_ id: String?) {
