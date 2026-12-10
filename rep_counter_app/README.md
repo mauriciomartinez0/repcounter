@@ -62,7 +62,8 @@ El teléfono necesita depuración USB activada.
 ## Usar
 
 1. Alimenta la placa con el firmware `rep_counter_ble.ino`. Anuncia como
-   `RepCounter`.
+   `RepCounter-XXXX` (las 4 cifras identifican la placa; firmware anterior,
+   solo `RepCounter`).
 2. Abre la app, toca **Buscar sensor**.
 3. Elige el ejercicio. Flexiones espera el sensor en el brazo; curl, en la
    mochila.

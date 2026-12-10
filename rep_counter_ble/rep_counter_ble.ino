@@ -57,6 +57,14 @@
  * (0x180F / 0x2A19), separate from the rep-counter service, so apps that do not
  * know about it keep working unchanged.
  *
+ * Identity: several sensors share a gym, so each one says which it is. The
+ * name is "RepCounter-XXXX" and the scan response also carries the full 64-bit
+ * factory id (manufacturer data); the standard Device Information Service
+ * (0x180A) gives model, serial (the full id) and FIRMWARE_VERSION. How the ids
+ * are derived and laid out is in sensor_id.h. The rep-counter service and its
+ * characteristics are unchanged: apps that look for the service UUID keep
+ * finding it, whatever the name.
+ *
  * Platform facts, verified on this hardware (core 1.1.13):
  *   Bus       : Wire1, SDA = 17, SCL = 16
  *   Address   : 0x6A
@@ -74,6 +82,14 @@
 // Weight-stack counting, recording and end-of-set analysis. Plain C++ shared
 // with the host test (test/set_analysis_test.cpp).
 #include "set_analysis.h"
+
+// Factory id, name and manufacturer data (sensor_id.h, test/sensor_id_test.cpp).
+#include "sensor_id.h"
+
+// Firmware Revision in the Device Information Service. Bump it with every
+// build handed to someone: it is how a sensor in the field says what it runs.
+// 1.1.0: first with an identity (name with id, manufacturer data, DIS).
+#define FIRMWARE_VERSION "1.1.0"
 
 // ---------------------------------------------------------------------------
 // BLE identifiers
@@ -114,6 +130,14 @@ BLECharacteristic controlCharacteristic(UUID_CONTROL);
 BLECharacteristic analysisCharacteristic(UUID_ANALYSIS);
 BLECharacteristic rawCharacteristic(UUID_RAW);
 BLEBas            batteryService;   // standard Battery Service, 0x180F
+BLEDis            deviceInfoService; // standard Device Information Service, 0x180A
+
+// Filled once in setup from FICR. BLEDis keeps the pointers, so they live for
+// good.
+uint64_t sensorId = 0;
+char sensorName[sensorid::NAME_SIZE];          // "RepCounter-3FA2"
+char sensorSerial[sensorid::FULL_HEX_SIZE];    // "0123456789ABCDEF"
+uint8_t sensorManufacturerData[sensorid::MANUFACTURER_DATA_LEN];
 
 // Control commands from the app
 static const uint8_t CMD_SET_EXERCISE = 0x01;   // payload: exercise id
@@ -644,13 +668,22 @@ void publishState(uint32_t nowMs) {
   lastNotifyMs = nowMs;
 }
 
+/* The factory id and everything derived from it. FICR is read-only flash,
+   valid from reset: no peripheral to start, nothing that can fail. */
+void loadIdentity() {
+  sensorId = sensorid::fromDeviceId(NRF_FICR->DEVICEID[0], NRF_FICR->DEVICEID[1]);
+  sensorid::formatName(sensorId, sensorName);
+  sensorid::formatFullId(sensorId, sensorSerial);
+  sensorid::manufacturerData(sensorId, sensorManufacturerData);
+}
+
 void startBle() {
   // Larger MTU and notification queue: developer mode streams about 35
   // packets a second on top of the state.
   Bluefruit.configPrphBandwidth(BANDWIDTH_MAX);
   Bluefruit.begin();
   Bluefruit.setTxPower(4);
-  Bluefruit.setName("RepCounter");
+  Bluefruit.setName(sensorName);   // GAP device name too
   Bluefruit.Periph.setConnectCallback(onConnect);
   Bluefruit.Periph.setDisconnectCallback(onDisconnect);
 
@@ -679,10 +712,27 @@ void startBle() {
 
   batteryService.begin();
 
+  // After every existing service, so their handles do not move: a phone that
+  // cached the old table still finds state and control where they were.
+  deviceInfoService.setManufacturer("RepCounter");
+  deviceInfoService.setModel("RepCounter");
+  deviceInfoService.setSerialNum(sensorSerial);
+  deviceInfoService.setFirmwareRev(FIRMWARE_VERSION);
+  deviceInfoService.begin();
+
+  // Advertising packet, 24 of 31 bytes, as before:
+  //   flags 3 + TX power 3 + 128-bit service UUID 18
+  // The name and the id do not fit next to the UUID, so they go in the scan
+  // response, 30 of 31 bytes:
+  //   name "RepCounter-XXXX" 2 + 15, manufacturer data 2 + 11
+  // Phones scan actively in the foreground and get both.
   Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
   Bluefruit.Advertising.addTxPower();
   Bluefruit.Advertising.addService(repService);
   Bluefruit.ScanResponse.addName();
+  // Optional: without it the app still reads the id from the name. It only
+  // fails if the name grew past the budget above.
+  Bluefruit.ScanResponse.addManufacturerData(sensorManufacturerData, sizeof(sensorManufacturerData));
 
   Bluefruit.Advertising.restartOnDisconnect(true);
   Bluefruit.Advertising.setInterval(32, 244);
@@ -705,6 +755,7 @@ void setup() {
   delay(200);
 
   imuReady = configureImu();
+  loadIdentity();
   startBle();
 
   setupBattery();

@@ -7,6 +7,11 @@
 // `SensorService` holds the state screens observe. A driver talks to the real
 // board (`BleSensorDriver`) or fakes it (`SimulatedSensorDriver`, enabled with
 // SensorSimulated in Info.plist) so every screen can be tried without hardware.
+//
+// Several sensors in one gym: the driver reports every sensor it sees and
+// `SensorService` decides. It connects at once to the remembered one; with
+// none remembered and a single sensor in range it connects to that one, as
+// before; otherwise it offers the list (`choosing`) for the user to pick.
 
 import CoreBluetooth
 import Foundation
@@ -25,6 +30,13 @@ let kRawUuid = CBUUID(string: "a1b20005-7f3c-4e8d-9a6b-2c5d8e0f1a3b")
 // Standard Battery Service. Optional: firmware without it just shows no level.
 let kBatteryServiceUuid = CBUUID(string: "180F")
 let kBatteryLevelUuid = CBUUID(string: "2A19")
+
+// Standard Device Information Service. Optional: firmware before 1.1.0 has
+// none.
+let kDeviceInfoServiceUuid = CBUUID(string: "180A")
+let kModelNumberUuid = CBUUID(string: "2A24")
+let kSerialNumberUuid = CBUUID(string: "2A25")
+let kFirmwareRevisionUuid = CBUUID(string: "2A26")
 
 let kCmdSetExercise: UInt8 = 0x01
 let kCmdResetCount: UInt8 = 0x02
@@ -122,7 +134,11 @@ enum SensorFailure { case notFound, lost, unsupported, error }
 
 @MainActor
 protocol SensorDriver: AnyObject {
-    func connect()
+    /// Looks for sensors and reports each through `SensorService.discovered`.
+    func scan()
+    /// Stops scanning and connects to a sensor `scan` reported.
+    func connect(to peripheral: UUID)
+    /// Stops scanning, or drops the link, and goes back to idle.
     func cancel()
     func send(_ bytes: [UInt8])
     func setExercise(_ profile: Int)
@@ -172,6 +188,62 @@ final class SensorService {
     @ObservationIgnored private var analysisToken: UInt8 = 0
     @ObservationIgnored private var analysisWaiter: (token: UInt8, resume: (SetAnalysis?) -> Void)?
 
+    // MARK: Which sensor
+
+    /// Sensors seen in this search. Best signal first until the list is
+    /// offered; from then on the order stays put (newcomers go last), so a row
+    /// never moves under the user's finger. Empty outside a search.
+    private(set) var discovered: [DiscoveredSensor] = []
+    /// True once the search offers the list instead of connecting on its own.
+    private(set) var choosing = false
+    /// The sensor being connected to, or connected.
+    private(set) var currentSensor: DiscoveredSensor?
+    /// Model, serial and firmware of the connected sensor, when it says.
+    private(set) var deviceInfo = SensorDeviceInfo.empty
+    /// The last sensor connected, for the "Último usado" badge.
+    private(set) var lastUsed = RememberedSensor.load(SensorService.lastUsedKey)
+    /// Connected to on sight. Replaced only by the next successful
+    /// connection, so cancelling "Cambiar de sensor" keeps it.
+    @ObservationIgnored private var preferred = RememberedSensor.load(SensorService.preferredKey)
+    /// The user asked to switch: show the list even with one sensor around,
+    /// and do not jump back to the remembered one. Only for this search.
+    @ObservationIgnored private var forcePicker = false
+    /// When the radio actually started scanning: nil while Bluetooth is still
+    /// powering on or waiting for permission.
+    @ObservationIgnored private var scanStartedAt: Date?
+    /// Since when the list has been empty, while scanning.
+    @ObservationIgnored private var emptySince: Date?
+    @ObservationIgnored private var firstSeenAt: Date?
+    @ObservationIgnored private var scanTicker: Task<Void, Never>?
+
+    private static let preferredKey = "sensor.preferred"
+    private static let lastUsedKey = "sensor.lastUsed"
+    /// How long a search listens after the first sensor before deciding, so a
+    /// second one has time to show up.
+    private static let decideAfter: TimeInterval = 2
+    /// With a remembered sensor, how long to wait for it before offering the
+    /// others: after a dropped link the board takes a moment to advertise
+    /// again, and the one in range is likely someone else's.
+    private static let waitForPreferred: TimeInterval = 12
+    /// Nothing in range for this long: "Sensor no encontrado".
+    private static let notFoundAfter: TimeInterval = 16
+    /// A sensor not heard from for this long left (or was switched off).
+    private static let staleAfter: TimeInterval = 8
+    /// A list nobody picks from stops searching after this long.
+    private static let giveUpAfter: TimeInterval = 120
+
+    var connectedSensor: DiscoveredSensor? { connected ? currentSensor : nil }
+    var hasPreferredSensor: Bool { preferred != nil }
+
+    /// The list is offered because the remembered sensor did not show up:
+    /// its name ("RepCounter-3FA2"), for "No encontramos tu sensor".
+    var missingSensorName: String? {
+        guard choosing, !forcePicker, let preferred else { return nil }
+        return preferred.displayName
+    }
+
+    func isLastUsed(_ sensor: DiscoveredSensor) -> Bool { lastUsed?.matches(sensor) ?? false }
+
     var connected: Bool { status == .ready }
     var busy: Bool { status == .scanning || status == .connecting }
 
@@ -199,8 +271,177 @@ final class SensorService {
         for listener in Array(listeners.values) { listener() }
     }
 
-    func connect() { driver.connect() }
+    /// Searches for sensors. Connects on its own to the remembered one, or
+    /// to the only one in range when none is remembered; otherwise sets
+    /// `choosing` and waits for `choose`.
+    func connect() {
+        guard !busy, !connected else { return }
+        discovered = []
+        choosing = false
+        currentSensor = nil
+        firstSeenAt = nil
+        scanStartedAt = nil
+        emptySince = nil
+        driver.scan()
+        guard status == .scanning else { return }
+        scanTicker?.cancel()
+        scanTicker = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, !Task.isCancelled, self.status == .scanning else { return }
+                self.scanTick()
+            }
+        }
+    }
+
     func cancel() { driver.cancel() }
+
+    /// Connects to a sensor from the list.
+    func choose(_ sensor: DiscoveredSensor) {
+        guard status == .scanning else { return }
+        choosing = false
+        currentSensor = withRememberedIdentity(sensor)
+        driver.connect(to: sensor.peripheral)
+    }
+
+    /// "Cambiar de sensor": drops the link and searches again, always
+    /// offering the list. The new sensor becomes the preferred one once it
+    /// connects; cancelling keeps the old one.
+    func switchSensor() {
+        driver.cancel()
+        // After cancel: going idle clears it.
+        forcePicker = true
+        connect()
+    }
+
+    /// The radio is scanning now: the search's clocks start here, not while
+    /// Bluetooth powers on or the permission prompt is up.
+    fileprivate func scanStarted() {
+        guard status == .scanning, scanStartedAt == nil else { return }
+        let now = Date()
+        scanStartedAt = now
+        if discovered.isEmpty { emptySince = now }
+    }
+
+    private func scanTick() {
+        guard let started = scanStartedAt else { return }
+        let now = Date()
+        let fresh = discovered.filter { now.timeIntervalSince($0.lastSeen) < Self.staleAfter }
+        if fresh.count != discovered.count {
+            discovered = fresh
+            if fresh.isEmpty { emptySince = now }
+        }
+        if discovered.isEmpty {
+            // Nothing in range (any more): give up as before, list or not.
+            if now.timeIntervalSince(emptySince ?? started) >= Self.notFoundAfter {
+                driver.cancel()
+                set(.failed, .notFound)
+            }
+            return
+        }
+        if now.timeIntervalSince(started) > Self.giveUpAfter {
+            driver.cancel()
+            return
+        }
+        guard !choosing, let first = firstSeenAt else { return }
+        let waiting = preferred != nil && !forcePicker
+        guard now.timeIntervalSince(first) >= (waiting ? Self.waitForPreferred : Self.decideAfter) else { return }
+        // Remembered but not around: the one in range may be someone else's,
+        // so ask rather than guess.
+        if preferred == nil && !forcePicker && discovered.count == 1 {
+            choose(discovered[0])
+        } else {
+            // Ordered once, then frozen while the user reads it.
+            sortDiscovered()
+            choosing = true
+        }
+    }
+
+    /// One advertisement. `rssi` 127 means the phone could not measure it.
+    fileprivate func discovered(_ peripheral: UUID, name: String?, manufacturerData: Data?, rssi: Int) {
+        guard status == .scanning else { return }
+        let now = Date()
+        let fullId = SensorIdentity.fullId(manufacturerData: manufacturerData)
+        let shortId = fullId.map { SensorIdentity.shortId(fullId: $0) } ?? SensorIdentity.shortId(name: name)
+        let sensor: DiscoveredSensor
+        if let i = discovered.firstIndex(where: { $0.peripheral == peripheral }) {
+            let old = discovered[i]
+            var updated = old
+            // The advertisement and the scan response (name, id) may arrive
+            // apart; keep what each brought.
+            updated.fullId = fullId ?? old.fullId
+            updated.shortId = shortId ?? old.shortId
+            if rssi != 127 { updated.rssi = Int((0.7 * Double(old.rssi) + 0.3 * Double(rssi)).rounded()) }
+            // Several a second per sensor: only redraw for what shows.
+            if updated.fullId != old.fullId || updated.shortId != old.shortId || abs(updated.rssi - old.rssi) >= 2
+                || now.timeIntervalSince(old.lastSeen) >= 1 {
+                updated.lastSeen = now
+                discovered[i] = updated
+                if !choosing { sortDiscovered() }
+            }
+            sensor = updated
+        } else {
+            sensor = DiscoveredSensor(peripheral: peripheral, fullId: fullId, shortId: shortId,
+                                      rssi: rssi == 127 ? -100 : rssi, lastSeen: now)
+            // While the list is offered, newcomers go last.
+            discovered.append(sensor)
+            if !choosing { sortDiscovered() }
+            if firstSeenAt == nil { firstSeenAt = now }
+            emptySince = nil
+        }
+        if !forcePicker, let preferred, preferred.matches(sensor) { choose(sensor) }
+    }
+
+    private func sortDiscovered() {
+        discovered.sort { ($0.rssi, $0.peripheral.uuidString) > ($1.rssi, $1.peripheral.uuidString) }
+    }
+
+    /// Fills in the id an advertisement without its scan response left out,
+    /// from what is remembered about the same peripheral.
+    private func withRememberedIdentity(_ sensor: DiscoveredSensor) -> DiscoveredSensor {
+        guard sensor.fullId == nil else { return sensor }
+        var sensor = sensor
+        for remembered in [preferred, lastUsed].compactMap({ $0 })
+        where remembered.peripheral == sensor.peripheral {
+            if let full = remembered.fullId {
+                sensor.fullId = full
+                sensor.shortId = SensorIdentity.shortId(fullId: full)
+                break
+            }
+            if sensor.shortId == nil, let short = remembered.shortId { sensor.shortId = short }
+        }
+        return sensor
+    }
+
+    /// Connected: this is the sensor to look for next time. Never trades a
+    /// known identity for a weaker one of the same peripheral.
+    private func remember(_ sensor: DiscoveredSensor) {
+        var remembered = RememberedSensor(sensor)
+        for old in [preferred, lastUsed].compactMap({ $0 })
+        where old.peripheral == remembered.peripheral && old.strength > remembered.strength {
+            remembered.identity = old.identity
+        }
+        preferred = remembered
+        lastUsed = remembered
+        RememberedSensor.save(remembered, Self.preferredKey)
+        RememberedSensor.save(remembered, Self.lastUsedKey)
+    }
+
+    fileprivate func setDeviceInfo(_ update: (inout SensorDeviceInfo) -> Void) {
+        var info = deviceInfo
+        update(&info)
+        guard info != deviceInfo else { return }
+        deviceInfo = info
+        // An advertisement cut short (or firmware that only fills DIS) may
+        // have left the id out; the serial number is the full id.
+        if var sensor = currentSensor, sensor.fullId == nil,
+           let fullId = SensorIdentity.fullId(serial: info.serial) {
+            sensor.fullId = fullId
+            sensor.shortId = SensorIdentity.shortId(fullId: fullId)
+            currentSensor = sensor
+            if connected { remember(sensor) }
+        }
+    }
     func setExercise(_ firmwareProfile: Int) { driver.setExercise(firmwareProfile) }
     func resetCount() { driver.resetCount() }
 
@@ -323,6 +564,27 @@ final class SensorService {
         self.status = status
         self.failure = failure
         self.detail = detail
+        switch status {
+        case .ready:
+            if let currentSensor { remember(currentSensor) }
+            forcePicker = false
+            discovered = []
+            choosing = false
+        case .connecting:
+            choosing = false
+        case .scanning:
+            currentSensor = nil
+            deviceInfo = .empty
+        case .idle, .failed:
+            currentSensor = nil
+            deviceInfo = .empty
+            discovered = []
+            choosing = false
+            forcePicker = false
+            scanStartedAt = nil
+            scanTicker?.cancel()
+            scanTicker = nil
+        }
         if status != .ready {
             batteryLevel = nil
             // Finished: nothing to repeat. Pending: driverReady() starts over.
@@ -369,7 +631,8 @@ final class BleSensorDriver: NSObject, SensorDriver {
     private var exerciseId = 0
     private var sensitivity = 50
     private var wantsScan = false
-    private var scanTimeout: Task<Void, Never>?
+    /// Every sensor the scan reported, to connect to the one picked.
+    private var seen: [UUID: CBPeripheral] = [:]
     private var connectTimeout: Task<Void, Never>?
 
     init(service: SensorService) {
@@ -382,8 +645,9 @@ final class BleSensorDriver: NSObject, SensorDriver {
         service?.set(status, failure, detail)
     }
 
-    func connect() {
+    func scan() {
         guard let service, !service.busy, !service.connected else { return }
+        seen = [:]
         set(.scanning)
         wantsScan = true
         if let central {
@@ -411,18 +675,22 @@ final class BleSensorDriver: NSObject, SensorDriver {
             set(.failed, .error, "El Bluetooth del teléfono está apagado.")
         case .poweredOn:
             wantsScan = false
-            central.scanForPeripherals(withServices: [kServiceUuid], options: nil)
-            // If the scan window closes without a hit, say so instead of hanging.
-            scanTimeout?.cancel()
-            scanTimeout = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(16))
-                guard let self, !Task.isCancelled else { return }
-                self.central?.stopScan()
-                if self.status == .scanning { self.set(.failed, .notFound) }
-            }
+            // Duplicates: each sensor keeps reporting, so the list can follow
+            // its signal and drop the ones that leave. Foreground only, and
+            // only while searching.
+            central.scanForPeripherals(withServices: [kServiceUuid],
+                                       options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+            // The service times the search from here ("Sensor no encontrado").
+            service?.scanStarted()
         @unknown default:
             return
         }
+    }
+
+    func connect(to id: UUID) {
+        guard status == .scanning, let peripheral = seen[id] else { return }
+        central?.stopScan()
+        connectTo(peripheral)
     }
 
     private func connectTo(_ peripheral: CBPeripheral) {
@@ -447,7 +715,6 @@ final class BleSensorDriver: NSObject, SensorDriver {
 
     func cancel() {
         wantsScan = false
-        scanTimeout?.cancel()
         connectTimeout?.cancel()
         central?.stopScan()
         if let peripheral { central?.cancelPeripheralConnection(peripheral) }
@@ -500,22 +767,27 @@ extension BleSensorDriver: CBCentralManagerDelegate, CBPeripheralDelegate {
                                     advertisementData: [String: Any], rssi RSSI: NSNumber) {
         MainActor.assumeIsolated {
             guard status == .scanning else { return }
-            scanTimeout?.cancel()
-            central.stopScan()
-            connectTo(peripheral)
+            seen[peripheral.identifier] = peripheral
+            // The name as advertised: peripheral.name may be the one iOS
+            // cached before the board was reflashed.
+            let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? peripheral.name
+            service?.discovered(peripheral.identifier, name: name,
+                                manufacturerData: advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data,
+                                rssi: RSSI.intValue)
         }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         MainActor.assumeIsolated {
-            peripheral.discoverServices([kServiceUuid, kBatteryServiceUuid])
+            peripheral.discoverServices([kServiceUuid, kBatteryServiceUuid, kDeviceInfoServiceUuid])
         }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral,
                                     error: Error?) {
         MainActor.assumeIsolated {
-            guard status == .connecting else { return }
+            // A sensor left behind by "Cambiar de sensor" says nothing here.
+            guard status == .connecting, peripheral.identifier == self.peripheral?.identifier else { return }
             fail(error?.localizedDescription ?? "No se pudo conectar con el sensor.")
         }
     }
@@ -523,6 +795,8 @@ extension BleSensorDriver: CBCentralManagerDelegate, CBPeripheralDelegate {
     nonisolated func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral,
                                     error: Error?) {
         MainActor.assumeIsolated {
+            // The old sensor's late goodbye must not drop the new link.
+            guard peripheral.identifier == self.peripheral?.identifier else { return }
             stateCharacteristic = nil
             controlCharacteristic = nil
             analysisCharacteristic = nil
@@ -540,6 +814,10 @@ extension BleSensorDriver: CBCentralManagerDelegate, CBPeripheralDelegate {
             guard status == .connecting else { return }
             if let battery = peripheral.services?.first(where: { $0.uuid == kBatteryServiceUuid }) {
                 peripheral.discoverCharacteristics([kBatteryLevelUuid], for: battery)
+            }
+            if let info = peripheral.services?.first(where: { $0.uuid == kDeviceInfoServiceUuid }) {
+                peripheral.discoverCharacteristics([kModelNumberUuid, kSerialNumberUuid, kFirmwareRevisionUuid],
+                                                   for: info)
             }
             guard let service = peripheral.services?.first(where: { $0.uuid == kServiceUuid }) else {
                 fail("El servicio no está en este dispositivo")
@@ -559,6 +837,11 @@ extension BleSensorDriver: CBCentralManagerDelegate, CBPeripheralDelegate {
                     peripheral.readValue(for: level)
                     if level.properties.contains(.notify) { peripheral.setNotifyValue(true, for: level) }
                 }
+                return
+            }
+            if service.uuid == kDeviceInfoServiceUuid {
+                // Read once; none of them change while connected.
+                for characteristic in service.characteristics ?? [] { peripheral.readValue(for: characteristic) }
                 return
             }
             guard status == .connecting else { return }
@@ -609,6 +892,19 @@ extension BleSensorDriver: CBCentralManagerDelegate, CBPeripheralDelegate {
                 if let byte = characteristic.value?.first { service?.setBattery(Int(byte)) }
                 return
             }
+            if [kModelNumberUuid, kSerialNumberUuid, kFirmwareRevisionUuid].contains(characteristic.uuid) {
+                guard let value = characteristic.value,
+                      let text = String(data: value, encoding: .utf8)?
+                          .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{0}"))),
+                      !text.isEmpty
+                else { return }
+                switch characteristic.uuid {
+                case kModelNumberUuid: service?.setDeviceInfo { $0.model = text }
+                case kSerialNumberUuid: service?.setDeviceInfo { $0.serial = text }
+                default: service?.setDeviceInfo { $0.firmware = text }
+                }
+                return
+            }
             if characteristic.uuid == kAnalysisUuid {
                 if let value = characteristic.value, let packet = SetAnalysis.parse(value) {
                     service?.deliverAnalysis(token: packet.token, packet.analysis)
@@ -631,13 +927,23 @@ extension BleSensorDriver: CBCentralManagerDelegate, CBPeripheralDelegate {
 
 // MARK: - Simulator
 
-/// Fake board: finds itself after a moment, calibrates after a second of
-/// "stillness", then does a set of 8–12 reps and waits for the next reset.
+/// Fake board: three of them in range, so the list can be tried; the one
+/// connected calibrates after a second of "stillness", then does a set of
+/// 8–12 reps and waits for the next reset.
 @MainActor
 final class SimulatedSensorDriver: SensorDriver {
     private weak var service: SensorService?
     private var pending: Task<Void, Never>?
+    private var scanning: Task<Void, Never>?
     private var ticker: Timer?
+
+    /// Fixed UUIDs, so the remembered one is found again on the next launch.
+    /// The third runs firmware without an id.
+    private static let sensors: [(peripheral: UUID, fullId: UInt64?, rssi: Int)] = [
+        (UUID(uuidString: "5E450001-0000-4000-8000-000000000001")!, 0xB7D2_5A1C_9E03_D2A3, -54),
+        (UUID(uuidString: "5E450001-0000-4000-8000-000000000002")!, 0x4C19_F0E2_7A55_36B8, -68),
+        (UUID(uuidString: "5E450001-0000-4000-8000-000000000003")!, nil, -81),
+    ]
 
     private var exerciseId = 0
     private var calibrated = false
@@ -662,15 +968,54 @@ final class SimulatedSensorDriver: SensorDriver {
         self.service = service
     }
 
-    func connect() {
+    func scan() {
         guard let service, !service.busy, !service.connected else { return }
         service.set(.scanning)
+        service.scanStarted()
+        scanning?.cancel()
+        scanning = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            // Each one advertises a few times a second, signal wobbling.
+            while !Task.isCancelled {
+                guard let self, self.service?.status == .scanning else { return }
+                for sensor in Self.sensors {
+                    let rssi = sensor.rssi + Int.random(in: -4...4)
+                    guard let fullId = sensor.fullId else {
+                        // Firmware before 1.1.0: the plain name, no id.
+                        self.service?.discovered(sensor.peripheral, name: "RepCounter", manufacturerData: nil,
+                                                 rssi: rssi)
+                        continue
+                    }
+                    var data = Data([0xFF, 0xFF, SensorIdentity.manufacturerDataVersion])
+                    for k in 0..<8 { data.append(UInt8(truncatingIfNeeded: fullId >> (56 - 8 * k))) }
+                    self.service?.discovered(sensor.peripheral,
+                                             name: "RepCounter-" + SensorIdentity.shortId(fullId: fullId),
+                                             manufacturerData: data, rssi: rssi)
+                }
+                try? await Task.sleep(for: .milliseconds(400))
+            }
+        }
+    }
+
+    func connect(to peripheral: UUID) {
+        guard let service, service.status == .scanning,
+              let sensor = Self.sensors.first(where: { $0.peripheral == peripheral })
+        else { return }
+        scanning?.cancel()
+        service.set(.connecting)
         pending?.cancel()
         pending = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(1500))
-            guard let self, !Task.isCancelled else { return }
+            try? await Task.sleep(for: .milliseconds(900))
+            guard let self, !Task.isCancelled, self.service?.status == .connecting else { return }
             self.service?.set(.ready)
             self.service?.setBattery(self.battery)
+            if let fullId = sensor.fullId {
+                self.service?.setDeviceInfo {
+                    $0.model = "RepCounter"
+                    $0.serial = SensorIdentity.hex(fullId)
+                    $0.firmware = "1.1.0"
+                }
+            }
             if self.ticker == nil {
                 let timer = Timer(timeInterval: Self.tick, repeats: true) { [weak self] _ in
                     MainActor.assumeIsolated { self?.step() }
@@ -685,6 +1030,7 @@ final class SimulatedSensorDriver: SensorDriver {
 
     func cancel() {
         pending?.cancel()
+        scanning?.cancel()
         ticker?.invalidate()
         ticker = nil
         service?.set(.idle)
