@@ -184,8 +184,13 @@ struct RouteScreen: View {
 
     var body: some View {
         // A screen about a client's data reads and writes that client's
-        // repository; the rest, the user's own.
-        destination.environment(repositories.repository(for: route.client))
+        // repository; the rest, the user's own. If the repository changes
+        // (signed in again), the screen starts over with the new one instead
+        // of keeping one that no longer saves.
+        let repository = repositories.repository(for: route.client)
+        destination
+            .environment(repository)
+            .id(ObjectIdentifier(repository))
     }
 
     @ViewBuilder
@@ -197,7 +202,7 @@ struct RouteScreen: View {
         case .routineDetail(let id, _): RoutineDetailScreen(routineId: id)
         case .routineEditor(let routine, _): RoutineEditorScreen(routine: routine, route: route)
         case .routineLibrary: RoutineLibraryScreen()
-        case .libraryProgram(let id): LibraryProgramScreen(programId: id)
+        case .libraryProgram(let id, _): LibraryProgramScreen(programId: id)
         case .exerciseDetail(let exercise, let options, _):
             ExerciseDetailScreen(exercise: exercise, options: options)
         case .picker(let request): ExercisePickerScreen(request: request)

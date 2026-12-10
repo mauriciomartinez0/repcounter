@@ -1,11 +1,16 @@
 // Every repository in use: the signed-in user's own (`me`) and, for a
-// trainer, one per client opened, created the first time a screen needs it.
+// trainer, one per client.
 //
-// The hub follows the signed-in user like the repositories did before: on a
-// user change `me` switches and the clients' repositories are dropped (their
-// copies stay in the trainer's folder until sign out, pending changes
-// included, and load again the next time that trainer opens them). Signing
-// out deletes everything.
+// A client's repository is created the first time a screen needs it, and on
+// sign in for every client whose copy on this phone still has changes the
+// server does not have (a workout recorded offline, say): those must go up,
+// and count in the warning before signing out, even if the trainer never
+// opens that client again.
+//
+// The hub follows the signed-in user: on a user change `me` switches and the
+// clients' repositories are dropped (their copies stay in the trainer's
+// folder until sign out, and load again on the next sign in). Signing out
+// deletes everything.
 
 import Foundation
 import Observation
@@ -19,11 +24,15 @@ final class RepositoryHub {
 
     /// The signed-in user's data.
     let me: GymRepository
+    /// The signed-in user. Observed, so a client's screen built while signed
+    /// out picks up the real repository once someone signs in.
+    private(set) var userId: String?
     /// Clients' repositories by client id. Not observed: screens get them
     /// while building their body (see `repository(for:)`), and each
     /// repository is observable on its own.
     @ObservationIgnored private var clients: [String: GymRepository] = [:]
-    @ObservationIgnored private var userId: String?
+    /// Empty stand-ins for clients asked for while signed out.
+    @ObservationIgnored private var placeholders: [String: GymRepository] = [:]
 
     init(api: ApiClient, store: FileLocalStore, catalog: CatalogStore) {
         self.api = api
@@ -33,18 +42,30 @@ final class RepositoryHub {
     }
 
     /// The repository of `client`, or the user's own for nil. A client's is
-    /// created (and loaded from this phone, then synced) the first time.
-    /// Signed out there is no trainer to act for, so it is `me` (empty).
+    /// created (loaded from this phone, then synced) the first time.
+    ///
+    /// Never the user's own for a client: signed out there is no trainer to
+    /// act for, and the client gets an empty repository that saves nothing.
     func repository(for client: ClientRef?) -> GymRepository {
-        guard let client, let userId else { return me }
+        guard let client else { return me }
+        guard let userId else {
+            if let placeholder = placeholders[client.id] { return placeholder }
+            let placeholder = GymRepository(api: api, store: store, catalog: catalog, owner: .client(client))
+            placeholders[client.id] = placeholder
+            return placeholder
+        }
         if let cached = clients[client.id] { return cached }
+        return open(client, userId: userId)
+    }
+
+    private func open(_ client: ClientRef, userId: String) -> GymRepository {
         let repo = GymRepository(api: api, store: store, catalog: catalog, owner: .client(client))
         clients[client.id] = repo
         repo.switchUser(userId)
         return repo
     }
 
-    /// Repositories of clients opened since sign in.
+    /// Repositories of the clients open since sign in.
     var clientRepositories: [GymRepository] { Array(clients.values) }
 
     /// Brings a client's data up to date now (pull to refresh, opening the
@@ -53,7 +74,7 @@ final class RepositoryHub {
         await repository(for: client).sync()
     }
 
-    /// Syncs the user's data and every client opened.
+    /// Syncs the user's data and every client open.
     func syncAll() async {
         await me.sync()
         for repo in clientRepositories { await repo.sync() }
@@ -70,6 +91,25 @@ final class RepositoryHub {
         dropClients()
         self.userId = userId
         me.switchUser(userId)
+        if let userId { openClientsWithPendingChanges(userId) }
+    }
+
+    /// Opens every client whose copy on this phone has changes waiting, so
+    /// they sync and count as pending.
+    private func openClientsWithPendingChanges(_ userId: String) {
+        let base = "users/\(userId)/clients"
+        for id in store.folders(base) {
+            let folder = "\(base)/\(id)"
+            guard let outbox = readJSON("\(folder)/outbox.json") as? [Any], !outbox.isEmpty else { continue }
+            let saved = readJSON("\(folder)/\(GymRepository.clientFile).json") as? JSON
+            let name = saved.flatMap { jsonString($0["name"]) } ?? ""
+            _ = open(ClientRef(id: id, name: name), userId: userId)
+        }
+    }
+
+    private func readJSON(_ name: String) -> Any? {
+        guard let raw = store.read(name), let data = raw.data(using: .utf8) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data)
     }
 
     /// Deletes this phone's copy of the user's data and of every client,
@@ -77,13 +117,17 @@ final class RepositoryHub {
     func discardUserData() {
         for repo in clients.values { repo.discardUserData() }
         clients = [:]
-        // The clients' folders are inside the user's.
+        placeholders = [:]
+        // The clients' folders are inside the user's. From here on nothing
+        // can be created in them while the sign out finishes.
         me.discardUserData()
+        userId = nil
     }
 
     private func dropClients() {
         // Stops their syncs and timers; what they had stays on disk.
         for repo in clients.values { repo.switchUser(nil) }
         clients = [:]
+        placeholders = [:]
     }
 }

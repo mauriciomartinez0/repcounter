@@ -74,6 +74,8 @@ enum RepositoryOwner: Equatable {
 @Observable
 final class GymRepository {
     private static let batchSize = 50
+    /// In a client's folder: who the client is.
+    static let clientFile = "client"
 
     @ObservationIgnored let api: ApiClient
     @ObservationIgnored let store: FileLocalStore
@@ -182,6 +184,11 @@ final class GymRepository {
             routinesCursor = jsonString(cursors["routines"])
             sessionsCursor = jsonString(cursors["sessions"])
             lastSyncedAt = ISODate.parse(cursors["lastSyncedAt"])
+        }
+        if let client {
+            // So RepositoryHub can find this copy again (pending changes
+            // included) without the client's screen being open.
+            writeJSON(file(Self.clientFile), ["id": client.id, "name": client.name])
         }
         Task { await sync() }
     }
@@ -302,6 +309,8 @@ final class GymRepository {
     @discardableResult
     func saveRoutine(_ routine: Routine) -> Routine {
         var saved = routine
+        // Signed out there is no account to save it in.
+        guard userId != nil else { return saved }
         if saved.id.isEmpty { saved.id = newId() }
         saved.editedAt = Date()
         // Set by the server: the editor builds the routine anew without them.
@@ -322,6 +331,7 @@ final class GymRepository {
     /// lives on this phone: the server keeps no position for routines, and the
     /// sync puts updated routines back in their place and new ones at the end.
     func reorderRoutines(_ ids: [String]) {
+        guard userId != nil else { return }
         let byId = Dictionary(routines.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var ordered = ids.compactMap { byId[$0] }
         // Anything that arrived meanwhile keeps its place at the end.
@@ -331,6 +341,7 @@ final class GymRepository {
     }
 
     func deleteRoutine(_ id: String) {
+        guard userId != nil else { return }
         routines.removeAll { $0.id == id }
         enqueue(Op("deleteRoutine", id), replaces: {
             ($0.type == "putRoutine" || $0.type == "deleteRoutine") && $0.id == id
@@ -357,6 +368,7 @@ final class GymRepository {
     /// Drops a finished workout that has not been uploaded yet: every set was
     /// deleted on the summary, and the server only takes sessions with sets.
     func discardSession(_ sessionId: String) {
+        guard userId != nil else { return }
         sessions.removeAll { $0.id == sessionId }
         outbox.removeAll { $0.type == "uploadSession" && $0.id == sessionId && !$0.ready }
         saveSessions()
@@ -366,6 +378,7 @@ final class GymRepository {
     /// A finished workout can still be corrected on the summary; it is
     /// uploaded once the user taps "Listo".
     func commitSession(_ sessionId: String) {
+        guard userId != nil else { return }
         for op in outbox where op.type == "uploadSession" && op.id == sessionId {
             op.ready = true
         }

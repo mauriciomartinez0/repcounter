@@ -233,16 +233,32 @@ struct RoutinesTab: View {
                     .padding(.bottom, 8)
                 ListCard {
                     ListRow("Biblioteca de rutinas", subtitle: "Programas conocidos para copiar.", icon: .book,
-                            chevron: true, action: { Router.shared.push(.routineLibrary) })
+                            chevron: true, action: { Router.shared.push(.routineLibrary(client: repo.client)) })
                         .accessibilityLabel("Biblioteca de rutinas: programas para copiar")
                     RowDivider(inset: 52)
                     ListRow("Entrenamiento libre", subtitle: "Sin rutina. Eliges sobre la marcha.",
-                            icon: .dumbbell, chevron: true, action: { Router.shared.homeTab = .exercises })
+                            icon: .dumbbell, chevron: true, action: startFreeWorkout)
                 }
             }
             .padding(EdgeInsets(top: 12, leading: kGutter, bottom: 16, trailing: kGutter))
         }
         .contentMargins(.bottom, kTabBarInset, for: .scrollContent)
+    }
+}
+
+extension RoutinesTab {
+    /// For the user, the Ejercicios tab, where any exercise starts one. For a
+    /// trainer's client the exercise is picked here instead and opened with
+    /// that client, so the workout is recorded in the client's account.
+    fileprivate func startFreeWorkout() {
+        guard let client = repo.client else {
+            Router.shared.homeTab = .exercises
+            return
+        }
+        Router.shared.pickExercises(title: "Entrenamiento libre", single: true) { picked in
+            guard let exercise = picked.first else { return }
+            Router.shared.push(.exerciseDetail(exercise, client: client))
+        }
     }
 }
 

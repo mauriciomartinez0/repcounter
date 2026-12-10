@@ -5,13 +5,16 @@
 import SwiftUI
 
 struct RoutineLibraryScreen: View {
+    @Environment(GymRepository.self) private var repo
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             BackHeader()
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    ScreenTitle("Biblioteca", subtitle: "Programas conocidos para copiar a tus rutinas. "
-                        + "Después los puedes editar como quieras.")
+                    ScreenTitle("Biblioteca", subtitle: "Programas conocidos para copiar a "
+                        + (repo.client.map { "las rutinas de \($0.name)" } ?? "tus rutinas")
+                        + ". Después los puedes editar como quieras.")
                     ListCard {
                         ForEach(routineLibrary) { program in
                             if program.id != routineLibrary.first?.id { RowDivider() }
@@ -19,7 +22,7 @@ struct RoutineLibraryScreen: View {
                                     subtitle: "\(program.level.rawValue) · \(program.daysPerWeek) · "
                                         + "\(program.days.count) \(plural(program.days.count, "rutina", "rutinas"))",
                                     semibold: true, chevron: true,
-                                    action: { Router.shared.push(.libraryProgram(program.id)) })
+                                    action: { Router.shared.push(.libraryProgram(program.id, client: repo.client)) })
                         }
                     }
                 }
@@ -42,11 +45,21 @@ struct LibraryProgramScreen: View {
         for day in days {
             repo.saveRoutine(program.routine(day, known: known))
         }
-        Router.shared.popToFirst()
-        Router.shared.homeTab = .routines
+        let whose: String
+        if let client = repo.client {
+            // Back to where the library was opened for this client: the
+            // program and the library go.
+            Router.shared.pop()
+            Router.shared.pop()
+            whose = "las rutinas de \(client.name)"
+        } else {
+            Router.shared.popToFirst()
+            Router.shared.homeTab = .routines
+            whose = "tus rutinas"
+        }
         showMessage(days.count == 1
-            ? "Rutina agregada a tus rutinas."
-            : "\(days.count) rutinas agregadas a tus rutinas.")
+            ? "Rutina agregada a \(whose)."
+            : "\(days.count) rutinas agregadas a \(whose).")
     }
 
     var body: some View {

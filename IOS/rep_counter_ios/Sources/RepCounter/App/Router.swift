@@ -37,9 +37,9 @@ enum Route: Hashable {
     // nil for the user's own.
     case routineDetail(String, client: ClientRef? = nil)
     case routineEditor(Routine?, client: ClientRef? = nil)
-    case routineLibrary
+    case routineLibrary(client: ClientRef? = nil)
     /// A program of the library, by id.
-    case libraryProgram(String)
+    case libraryProgram(String, client: ClientRef? = nil)
     /// `options`: the exercise and its alternatives, when it comes from a
     /// routine item that has some.
     case exerciseDetail(Exercise, options: [Exercise] = [], client: ClientRef? = nil)
@@ -62,9 +62,9 @@ enum Route: Hashable {
         case .workout(let spec): spec.client
         case .routineDetail(_, let client), .routineEditor(_, let client), .exerciseDetail(_, _, let client),
              .summary(_, _, let client), .manualSession(let client), .progress(_, let client),
-             .routineProgress(_, let client):
+             .routineProgress(_, let client), .routineLibrary(let client), .libraryProgram(_, let client):
             client
-        case .register, .settings, .routineLibrary, .libraryProgram, .picker, .devPanel, .devCapture:
+        case .register, .settings, .picker, .devPanel, .devCapture:
             nil
         }
     }
