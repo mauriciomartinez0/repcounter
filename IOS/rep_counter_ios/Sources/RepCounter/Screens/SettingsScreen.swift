@@ -81,6 +81,8 @@ struct SettingsScreen: View {
                             ListRow("Modo oscuro", icon: .moon) {
                                 AppSwitch(value: settings.darkMode, label: "Modo oscuro") { settings.setDarkMode($0) }
                             }
+                            RowDivider()
+                            ThemePicker(selected: settings.theme, dark: settings.darkMode) { settings.setTheme($0) }
                         }
                     }
                     section("Cuenta") {
@@ -174,5 +176,87 @@ private struct SyncStatusCard: View {
                 NoteBox(issue, kind: .warning)
             }
         }
+    }
+}
+
+/// The themes as small previews, in the light or dark mode being used.
+private struct ThemePicker: View {
+    let selected: AppTheme
+    let dark: Bool
+    let onSelect: (AppTheme) -> Void
+    @Environment(\.colors) private var c
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Tema").font(.text(17)).foregroundStyle(c.ink)
+                Spacer(minLength: 8)
+                Text(selected.label).font(.text(17)).foregroundStyle(c.ink2)
+            }
+            .accessibilityHidden(true)
+            HStack(alignment: .top, spacing: 8) {
+                ForEach(AppTheme.allCases) { theme in option(theme) }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+    }
+
+    private func option(_ theme: AppTheme) -> some View {
+        let on = theme == selected
+        return Pressable(action: { if !on { tick(); onSelect(theme) } }, label: "Tema \(theme.label)") {
+            VStack(spacing: 6) {
+                ThemePreview(colors: theme.colors(dark: dark))
+                    .padding(3)
+                    .overlay(RoundedRectangle(cornerRadius: 15)
+                        .strokeBorder(on ? c.ink : .clear, lineWidth: 2))
+                Text(theme.label)
+                    .font(.text(11, on ? .semibold : .medium))
+                    .foregroundStyle(on ? c.ink : c.ink2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// A list, a chart line and a chosen chip, as a theme draws them.
+private struct ThemePreview: View {
+    let colors: AppColors
+    @Environment(\.colors) private var c
+
+    var body: some View {
+        VStack(spacing: 6) {
+            VStack(spacing: 5) {
+                bar(colors.ink)
+                bar(colors.ink3)
+            }
+            .padding(6)
+            .background(colors.surface, in: RoundedRectangle(cornerRadius: 6))
+            .overlay {
+                if colors.container == .outlined {
+                    RoundedRectangle(cornerRadius: 6).strokeBorder(colors.outline ?? colors.line, lineWidth: 1)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if colors.container == .plain { Rectangle().fill(colors.line).frame(height: 1) }
+            }
+            Capsule().fill(colors.sensor).frame(height: 3).padding(.horizontal, 4)
+            Capsule()
+                .fill(colors.select)
+                .overlay(Capsule().strokeBorder(colors.selectEdge ?? .clear, lineWidth: 1))
+                .frame(height: 12)
+        }
+        .padding(5)
+        .frame(maxWidth: .infinity)
+        .frame(height: 72)
+        .background(colors.bg, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(c.control.opacity(0.5), lineWidth: 1))
+    }
+
+    private func bar(_ color: Color) -> some View {
+        Capsule().fill(color).frame(maxWidth: .infinity).frame(height: 3)
     }
 }

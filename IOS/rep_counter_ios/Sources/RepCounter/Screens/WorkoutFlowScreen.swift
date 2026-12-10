@@ -279,7 +279,7 @@ private struct SheetCard<Content: View>: View {
 
     var body: some View {
         VStack(spacing: 0) { content }
-            .background(c.fill, in: RoundedRectangle(cornerRadius: kRadius))
+            .container(inSheet: true)
     }
 }
 
@@ -292,7 +292,7 @@ private struct WorkoutBar: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            RoundButton(.more, label: "Más opciones", background: c.surface, action: onMore)
+            RoundButton(.more, label: "Más opciones", background: c.raised, action: onMore)
             if let title {
                 Text(title)
                     .font(.text(17, .semibold))
@@ -439,7 +439,7 @@ private struct CalibrationView: View {
     private var status: some View {
         VStack(spacing: 0) {
             Circle()
-                .fill(c.surface)
+                .fill(c.raised)
                 .overlay(Circle().strokeBorder(sensor.connected ? c.sensor : c.control, lineWidth: 2))
                 .overlay {
                     Image(systemName: "hand.raised")
@@ -692,6 +692,20 @@ private struct HitSensorPill: View {
     }
 }
 
+/// On the lime screen the live card is always a dark box.
+private struct LiveContainer: ViewModifier {
+    let hit: Bool
+    @Environment(\.colors) private var c
+
+    func body(content: Content) -> some View {
+        if hit {
+            content.background(c.hitInk, in: RoundedRectangle(cornerRadius: kRadius))
+        } else {
+            content.container(bleed: 14)
+        }
+    }
+}
+
 private struct HitButton: View {
     let label: String
     let filled: Bool
@@ -804,7 +818,7 @@ private struct LiveCard: View {
                      threshold: height ? nil : threshold, hit: hit, flat: !sensor.connected)
         }
         .padding(EdgeInsets(top: 10, leading: 14, bottom: 8, trailing: 14))
-        .background(hit ? c.hitInk : c.surface, in: RoundedRectangle(cornerRadius: kRadius))
+        .modifier(LiveContainer(hit: hit))
     }
 }
 
@@ -1010,7 +1024,7 @@ private struct ReviewView: View {
                         .foregroundStyle(c.ink2)
                         .padding(.top, 12)
                     HStack(spacing: 12) {
-                        tile("En vivo", review.live, ink: c.ink3, label: c.ink2, background: c.surface)
+                        tile("En vivo", review.live, ink: c.ink3, label: c.ink2, background: c.raised)
                         tile("Con la revisión", review.found, ink: c.sensor, label: c.sensor, background: c.sensorTint)
                     }
                     .padding(.top, 24)
@@ -1396,7 +1410,7 @@ private struct RestView: View {
             }
         }
         .padding(.horizontal, 16)
-        .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
+        .container()
     }
 
     private func velocity(_ last: SetRecord?) -> String {
@@ -1846,7 +1860,7 @@ private struct ManualSetView: View {
                     }
                     .padding(.horizontal, 16)
                     .frame(minHeight: 72)
-                    .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
+                    .container()
                     .padding(.top, 28)
                     ListCard {
                         ListRow("Usar el sensor", icon: .sensor, chevron: true, action: {

@@ -8,5 +8,5 @@ bundleID: com.mauromm.repcounter
 # keys xtool does not already set.
 infoPath: Info.plist
 
-# Same icon as the Flutter app.
+# Drawn by tools/make_icon.py.
 iconPath: Resources/AppIcon.png

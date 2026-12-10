@@ -18,7 +18,7 @@ Flutter.
 Package.swift                 un solo producto library: xtool lo empaqueta como .app
 xtool.yml                     bundleID, Info.plist e ícono
 Info.plist                    se FUSIONA con el que genera xtool (Bluetooth, URL de la API)
-Resources/AppIcon.png         el mismo ícono de la app Flutter
+Resources/AppIcon.png         el ícono (lo dibuja tools/make_icon.py)
 Sources/RepCounter/
   App/        RepCounterApp (entrada, servicios, raíz), Router (navegación)
   API/        ApiClient: tokens en el Keychain, refresco automático

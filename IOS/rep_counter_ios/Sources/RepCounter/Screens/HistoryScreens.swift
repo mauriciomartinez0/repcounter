@@ -255,7 +255,7 @@ private struct PeriodPanel: View {
         }
         .lineLimit(1)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .card(12)
+        .card(12, tile: true)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(value.map { "\(label): \($0) \(unit), \(footnote)" } ?? "\(label): sin datos")
     }

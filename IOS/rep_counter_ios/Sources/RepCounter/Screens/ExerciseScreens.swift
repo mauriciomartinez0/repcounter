@@ -122,28 +122,6 @@ struct ExerciseRow: View {
 }
 
 /// One row of an inset list, so long lists keep the card look and stay lazy.
-private struct CardSlice: ViewModifier {
-    let first: Bool
-    let last: Bool
-    let dividerInset: CGFloat
-    @Environment(\.colors) private var c
-
-    func body(content: Content) -> some View {
-        let shape = UnevenRoundedRectangle(
-            topLeadingRadius: first ? kRadius : 0, bottomLeadingRadius: last ? kRadius : 0,
-            bottomTrailingRadius: last ? kRadius : 0, topTrailingRadius: first ? kRadius : 0)
-        content
-            .background(c.surface)
-            .overlay(alignment: .bottom) {
-                if !last {
-                    Rectangle().fill(c.line).frame(height: 0.5).padding(.leading, dividerInset)
-                }
-            }
-            .clipShape(shape)
-            .padding(.horizontal, kGutter)
-    }
-}
-
 /// Search, quick picks, equipment filter and muscle groups. Used by the
 /// Ejercicios tab (open an exercise) and by the picker (check exercises).
 struct ExerciseBrowser: View {
@@ -200,7 +178,7 @@ struct ExerciseBrowser: View {
                     chevron: showFavorites && !star,
                     favorite: star && showFavorites ? repo.favoriteIds.contains(e.id) : nil,
                     onFavorite: { repo.toggleFavorite(e.id) }) { onOpen(e) }
-            .modifier(CardSlice(first: first, last: last, dividerInset: 70))
+            .containerSlice(first: first, last: last, dividerInset: 70)
     }
 
     private func rows(_ list: [Exercise], star: Bool = false) -> some View {
@@ -234,7 +212,7 @@ struct ExerciseBrowser: View {
             .frame(height: 52)
         }
         .accessibilityValue(open ? "Abierto" : "Cerrado")
-        .modifier(CardSlice(first: first, last: last, dividerInset: 16))
+        .containerSlice(first: first, last: last, dividerInset: 16)
     }
 
     private func equipmentChip(_ eq: Equipment) -> some View {
@@ -398,7 +376,7 @@ struct ExerciseDetailScreen: View {
             BackHeader(actions: { EmptyView() }, trailing: {
                 RoundButton(favorite ? .star : .starOutline,
                             label: favorite ? "Quitar de favoritos" : "Agregar a favoritos",
-                            background: c.surface) {
+                            background: c.raised) {
                     repo.toggleFavorite(current.id)
                 }
             })
@@ -507,7 +485,7 @@ struct ExerciseDetailScreen: View {
             .padding(.leading, 16)
             .padding(.trailing, 10)
             .frame(minHeight: regular ? 64 : 56)
-            .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
+            .container()
             .padding(.top, regular ? 10 : (tight ? 6 : 8))
         }
         .padding(.horizontal, kGutter)

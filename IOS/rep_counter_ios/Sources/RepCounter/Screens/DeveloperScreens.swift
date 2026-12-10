@@ -138,7 +138,7 @@ struct DevCaptureScreen: View {
         VStack(spacing: 0) {
             // Two text actions leave no room for the sensor badge on 375 pt.
             HStack(spacing: 16) {
-                RoundButton(.back, label: "Volver", background: c.surface) { Router.shared.pop() }
+                RoundButton(.back, label: "Volver", background: c.raised) { Router.shared.pop() }
                 Spacer(minLength: 0)
                 ShareLink(item: DevCaptureStore.file(captureId)) {
                     Text("Compartir")

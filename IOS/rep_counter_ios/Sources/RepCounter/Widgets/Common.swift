@@ -388,7 +388,7 @@ struct SensorBadge: View {
         .fixedSize()
         .padding(.horizontal, 12)
         .frame(height: 32)
-        .background(pillColor ?? (low ? c.amberTint : c.surface), in: Capsule())
+        .background(pillColor ?? (low ? c.amberTint : c.raised), in: Capsule())
         .frame(height: 44)
         if interactive && !connected {
             Pressable(action: { Router.shared.push(.connection(then: nil)) }) { badge }
@@ -454,7 +454,7 @@ struct BackHeader<Actions: View, Trailing: View>: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            RoundButton(.back, label: "Volver", background: c.surface) {
+            RoundButton(.back, label: "Volver", background: c.raised) {
                 if let onBack { onBack() } else { Router.shared.pop() }
             }
             Spacer(minLength: 0)
@@ -555,7 +555,7 @@ struct FillChip: View {
     @Environment(\.colors) private var c
 
     var body: some View {
-        let fg = selected ? c.btnInk : c.ink
+        let fg = selected ? c.selectInk : c.ink
         Pressable(action: action) {
             HStack(spacing: 8) {
                 if let icon { AppIcon(icon, size: 18, color: fg) }
@@ -563,7 +563,8 @@ struct FillChip: View {
             }
             .padding(.horizontal, 14)
             .frame(height: 36)
-            .background(selected ? c.btnBg : c.fill, in: Capsule())
+            .background(selected ? c.select : c.fill, in: Capsule())
+            .overlay(Capsule().strokeBorder(selected ? c.selectEdge ?? .clear : .clear, lineWidth: 1.5))
             .frame(height: 44)
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -595,13 +596,15 @@ struct TabSwitch<Tab: Hashable>: View {
                 Pressable(action: { if !on { tick(); onSelect(tab) } }, label: spoken(tab)) {
                     Text(label(tab))
                         .font(.text(15, on ? .semibold : .medium))
-                        .foregroundStyle(on ? c.ink : c.ink2)
+                        .foregroundStyle(on ? c.segmentInk : c.ink2)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .padding(.horizontal, 6)
                         .frame(maxWidth: .infinity)
                         .frame(height: 38)
                         .background(on ? c.segment : .clear, in: RoundedRectangle(cornerRadius: 11))
+                        .overlay(RoundedRectangle(cornerRadius: 11)
+                            .strokeBorder(on ? c.selectEdge ?? .clear : .clear, lineWidth: 1.5))
                         .frame(height: 44)
                 }
                 .accessibilityAddTraits(on ? .isSelected : [])
@@ -632,10 +635,10 @@ struct AppCheckbox: View {
 
     var body: some View {
         Circle()
-            .fill(checked ? c.btnBg : .clear)
-            .overlay(Circle().strokeBorder(checked ? c.btnBg : c.control, lineWidth: 1.5))
+            .fill(checked ? c.select : .clear)
+            .overlay(Circle().strokeBorder(checked ? c.selectEdge ?? c.select : c.control, lineWidth: 1.5))
             .overlay {
-                if checked { AppIcon(.check, size: 16, color: c.btnInk, strokeWidth: 3) }
+                if checked { AppIcon(.check, size: 16, color: c.selectInk, strokeWidth: 3) }
             }
             .frame(width: 24, height: 24)
     }
@@ -651,9 +654,10 @@ struct AppSwitch: View {
     var body: some View {
         Pressable(action: { onChanged(!value) }) {
             ZStack(alignment: value ? .trailing : .leading) {
-                Capsule().fill(value ? c.btnBg : c.control)
+                Capsule().fill(value ? c.select : c.control)
+                    .overlay(Capsule().strokeBorder(value ? c.selectEdge ?? .clear : .clear, lineWidth: 1.5))
                 Circle()
-                    .fill(value ? c.btnInk : (c.isDark ? c.ink : c.btnInk))
+                    .fill(value ? c.selectInk : (c.isDark ? c.ink : .white))
                     .frame(width: 27, height: 27)
                     .padding(2)
             }
@@ -870,9 +874,8 @@ struct StatPair<Left: View, Right: View>: View {
 
     private func tile(_ content: some View) -> some View {
         content
-            .padding(16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
+            .card(tile: true)
     }
 }
 
@@ -1050,7 +1053,7 @@ struct SectionTitle: View {
         Text(text)
             .font(.text(15, .semibold))
             .foregroundStyle(c.ink2)
-            .padding(.leading, 16)
+            .padding(.leading, c.container == .plain ? 0 : 16)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityAddTraits(.isHeader)
     }
@@ -1084,35 +1087,131 @@ struct SheetTitle: View {
 }
 
 extension View {
-    /// Padding on a surface with the card radius.
-    func card(_ padding: CGFloat = 16) -> some View {
-        modifier(CardModifier(padding: padding))
+    /// Padding on a container. A `tile` sits next to others, so it never grows
+    /// past its own width.
+    func card(_ padding: CGFloat = 16, tile: Bool = false) -> some View {
+        modifier(CardModifier(padding: padding, tile: tile))
+    }
+
+    /// The container of the theme around content that already has its own
+    /// padding: filled, outlined, or just hairlines. Without a box the content
+    /// moves `bleed` out, so it lines up with the screen's margin.
+    func container(bleed: CGFloat = 16, inSheet: Bool = false, clipped: Bool = false) -> some View {
+        modifier(ContainerModifier(bleed: bleed, inSheet: inSheet, clipped: clipped))
+    }
+
+    /// One row of a container drawn row by row (lazy and reorderable lists).
+    func containerSlice(first: Bool, last: Bool, dividerInset: CGFloat) -> some View {
+        modifier(ContainerSlice(first: first, last: last, dividerInset: dividerInset))
     }
 }
 
 private struct CardModifier: ViewModifier {
     let padding: CGFloat
+    let tile: Bool
     @Environment(\.colors) private var c
 
     func body(content: Content) -> some View {
-        content
-            .padding(padding)
-            .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
+        if tile && c.container == .plain {
+            content
+                .padding(.vertical, padding)
+                .padding(.trailing, padding)
+                .overlay(alignment: .top) { Rectangle().fill(c.line).frame(height: 0.5) }
+        } else {
+            content.padding(padding).container(bleed: padding)
+        }
     }
 }
 
-/// Inset list: rows stacked on one surface.
+private struct ContainerModifier: ViewModifier {
+    let bleed: CGFloat
+    let inSheet: Bool
+    let clipped: Bool
+    @Environment(\.colors) private var c
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: kRadius)
+        switch c.container {
+        case .filled:
+            content
+                .background(inSheet ? c.sheetCard : c.surface, in: shape)
+                .modifier(ClipCard(on: clipped))
+        case .outlined:
+            content
+                .background(inSheet ? c.sheetCard : c.surface, in: shape)
+                .modifier(ClipCard(on: clipped))
+                .overlay(shape.strokeBorder(c.outline ?? c.line, lineWidth: 1).allowsHitTesting(false))
+        case .plain:
+            content
+                // Only on top: two containers in a row share one line.
+                .overlay(alignment: .top) { rule }
+                .padding(.horizontal, -bleed)
+        }
+    }
+
+    private var rule: some View {
+        Rectangle().fill(c.line).frame(height: 0.5).padding(.horizontal, bleed).allowsHitTesting(false)
+    }
+}
+
+/// Clips only when asked: a clip also cuts touch areas that stick out.
+private struct ClipCard: ViewModifier {
+    let on: Bool
+
+    func body(content: Content) -> some View {
+        if on { content.clipShape(RoundedRectangle(cornerRadius: kRadius)) } else { content }
+    }
+}
+
+private struct ContainerSlice: ViewModifier {
+    let first: Bool
+    let last: Bool
+    let dividerInset: CGFloat
+    @Environment(\.colors) private var c
+
+    func body(content: Content) -> some View {
+        let plain = c.container == .plain
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: first ? kRadius : 0, bottomLeadingRadius: last ? kRadius : 0,
+            bottomTrailingRadius: last ? kRadius : 0, topTrailingRadius: first ? kRadius : 0)
+        content
+            .background(plain ? Color.clear : c.surface)
+            .overlay(alignment: .top) {
+                if plain && first { Rectangle().fill(c.line).frame(height: 0.5).padding(.horizontal, 16) }
+            }
+            .overlay(alignment: .bottom) {
+                if !last {
+                    Rectangle().fill(c.line).frame(height: 0.5)
+                        .padding(.leading, dividerInset)
+                        .padding(.trailing, plain ? 16 : 0)
+                }
+            }
+            .clipShape(plain ? AnyShape(Rectangle()) : AnyShape(shape))
+            .overlay {
+                if c.container == .outlined {
+                    // The whole box, of which only this row's part shows.
+                    RoundedRectangle(cornerRadius: kRadius)
+                        .strokeBorder(c.outline ?? c.line, lineWidth: 1)
+                        .padding(.top, first ? 0 : -kRadius * 2)
+                        .padding(.bottom, last ? 0 : -kRadius * 2)
+                        .allowsHitTesting(false)
+                }
+            }
+            .clipped()
+            .padding(.horizontal, plain ? kGutter - 16 : kGutter)
+    }
+}
+
+/// Inset list: rows stacked on one container.
 struct ListCard<Content: View>: View {
     let content: Content
-    @Environment(\.colors) private var c
 
     init(@ViewBuilder content: () -> Content) { self.content = content() }
 
     var body: some View {
         VStack(spacing: 0) { content }
             .frame(maxWidth: .infinity)
-            .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
-            .clipShape(RoundedRectangle(cornerRadius: kRadius))
+            .container(clipped: true)
     }
 }
 
@@ -1188,7 +1287,9 @@ struct RowDivider: View {
     init(inset: CGFloat = 16) { self.inset = inset }
 
     var body: some View {
-        Rectangle().fill(c.line).frame(height: 0.5).padding(.leading, inset)
+        Rectangle().fill(c.line).frame(height: 0.5)
+            .padding(.leading, inset)
+            .padding(.trailing, c.container == .plain ? 16 : 0)
     }
 }
 
@@ -1319,7 +1420,7 @@ struct StatTile: View {
             }
         }
         .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
-        .card()
+        .card(tile: true)
         .accessibilityElement(children: .combine)
     }
 }

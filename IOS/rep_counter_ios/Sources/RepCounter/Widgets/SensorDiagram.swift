@@ -11,7 +11,7 @@ struct SensorDiagram: View {
     var body: some View {
         drawing
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
+            .container(bleed: 0)
     }
 
     @ViewBuilder private var drawing: some View {

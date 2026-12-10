@@ -294,11 +294,7 @@ private struct RoutineOrderList: View {
                 .padding(.leading, 4)
                 .padding(.trailing, 12)
                 .frame(height: 76)
-                .overlay(alignment: .bottom) { if !last { RowDivider() } }
-                .background(c.surface, in: UnevenRoundedRectangle(
-                    topLeadingRadius: i == 0 ? kRadius : 0, bottomLeadingRadius: last ? kRadius : 0,
-                    bottomTrailingRadius: last ? kRadius : 0, topTrailingRadius: i == 0 ? kRadius : 0))
-                .padding(.horizontal, kGutter)
+                .containerSlice(first: i == 0, last: last, dividerInset: 16)
                 .clearListRow()
             }
             .onMove(perform: move)
@@ -357,6 +353,12 @@ struct RoutineDetailScreen: View {
                                 Router.shared.push(.routineProgress(routine.id))
                             }
                         }
+                        SecondaryButton("Copiar como texto", height: 44, fontSize: 15, action: items.isEmpty ? nil : {
+                            UIPasteboard.general.string = routineExportText(routine) { id in
+                                repo.exercise(id)?.name ?? "Ejercicio no disponible"
+                            }
+                            showMessage("Rutina copiada. Pégala donde quieras.")
+                        })
                         if items.isEmpty {
                             NoteBox("Esta rutina no tiene ejercicios. Agrégalos desde Editar.")
                         }
@@ -664,7 +666,7 @@ struct RoutineEditorScreen: View {
                        pairName: next.map { exerciseName($0.item.exerciseId) },
                        onPair: next == nil ? nil : { pair(block.id) })
                     .padding(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-                    .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
+                    .container(bleed: 12)
             }
         }
         .padding(EdgeInsets(top: 0, leading: kGutter, bottom: 16, trailing: kGutter))
@@ -694,7 +696,7 @@ struct RoutineEditorScreen: View {
                         .frame(maxWidth: .infinity, minHeight: 56)
                 }
             }
-            .background(c.surface, in: RoundedRectangle(cornerRadius: kRadius))
+            .container()
             if !notes.isEmpty {
                 NoteBox(notes.joined(separator: "\n"),
                         icon: placements(block.a.item, b.item) == nil ? nil : .sensor)

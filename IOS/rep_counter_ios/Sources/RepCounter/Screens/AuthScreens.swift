@@ -78,7 +78,9 @@ struct LoginScreen: View {
 
     var body: some View {
         FullHeightScroll {
-            Spacer().frame(height: 56)
+            Spacer().frame(height: 40)
+            AppLogo()
+            Spacer().frame(height: 24)
             ScreenTitle("Inicia sesión", subtitle: "Tus rutinas y tu historial se guardan en tu cuenta.")
             Spacer().frame(height: 24)
             AppTextField(label: "Correo", hint: "nombre@correo.com", text: $email, focus: $emailFocused,
@@ -143,7 +145,7 @@ struct RegisterScreen: View {
 
     var body: some View {
         FullHeightScroll {
-            RoundButton(.back, label: "Volver a iniciar sesión", background: c.surface) { Router.shared.pop() }
+            RoundButton(.back, label: "Volver a iniciar sesión", background: c.raised) { Router.shared.pop() }
             Spacer().frame(height: 16)
             ScreenTitle("Crea tu cuenta")
             Spacer().frame(height: 24)

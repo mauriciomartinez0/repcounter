@@ -148,6 +148,7 @@ struct AppDialog<Content: View, Actions: View>: View {
             RoundedRectangle(cornerRadius: 24)
                 .fill(c.elevated)
                 .shadow(color: .black.opacity(0.18), radius: 16, y: 8)
+                .overlay { RoundedRectangle(cornerRadius: 24).strokeBorder(c.outline ?? .clear, lineWidth: 1) }
         }
         .padding(.horizontal, kGutter)
     }
@@ -285,6 +286,10 @@ private struct SheetPanel: View {
                     UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28)
                         .fill(c.elevated)
                         .shadow(color: .black.opacity(c.isDark ? 0.5 : 0.12), radius: 16, y: -8)
+                        .overlay {
+                            UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28)
+                                .strokeBorder(c.outline ?? .clear, lineWidth: 1)
+                        }
                         .padding(.bottom, -400)
                         .contentShape(Rectangle())
                 }

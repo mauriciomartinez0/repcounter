@@ -471,7 +471,7 @@ private struct MergePickerSheet: View {
                 if s.id != candidates.last?.id { RowDivider() }
             }
         }
-        .background(c.fill, in: RoundedRectangle(cornerRadius: kRadius))
+        .container(inSheet: true)
     }
 }
 
@@ -536,7 +536,7 @@ struct SessionTimeFields: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 EditStepper(
                     decreaseLabel: "Quitar una de minutos", increaseLabel: "Sumar una de minutos",
-                    buttonColor: inSheet ? c.elevated : c.fill,
+                    buttonColor: inSheet ? c.sheetButton : c.fill,
                     centerWidth: 56,
                     decrease: minutes > 1 ? { onMinutes(minutes - 1) } : nil,
                     increase: minutes < 600 ? { onMinutes(minutes + 1) } : nil
@@ -547,7 +547,7 @@ struct SessionTimeFields: View {
             .padding(.horizontal, 16)
             .frame(minHeight: 60)
         }
-        .background(inSheet ? c.fill : c.surface, in: RoundedRectangle(cornerRadius: kRadius))
+        .container(inSheet: inSheet)
     }
 
     private var picker: some View {
@@ -644,7 +644,7 @@ private struct WeightEditStepper: View {
 
     var body: some View {
         EditStepper(
-            decreaseLabel: "Bajar peso", increaseLabel: "Subir peso", buttonColor: c.elevated,
+            decreaseLabel: "Bajar peso", increaseLabel: "Subir peso", buttonColor: c.sheetButton,
             decrease: valueKg.map { v in { onChanged(stepped(v, by: -unit.step)) } },
             increase: increase
         ) {
@@ -890,7 +890,7 @@ private struct SetsSheet: View {
                         EditStepper(
                             decreaseLabel: "Quitar una de repeticiones",
                             increaseLabel: "Sumar una de repeticiones",
-                            buttonColor: c.elevated,
+                            buttonColor: c.sheetButton,
                             decrease: s.reps > 0 ? { setReps(s.reps - 1, at: i, in: sets) } : nil,
                             increase: s.reps < 999 ? { setReps(s.reps + 1, at: i, in: sets) } : nil
                         ) {
@@ -911,7 +911,7 @@ private struct SetsSheet: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .background(c.fill, in: RoundedRectangle(cornerRadius: kRadius))
+                .container(inSheet: true)
             }
         }
     }

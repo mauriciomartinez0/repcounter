@@ -121,7 +121,7 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        let colors = services.settings.darkMode ? AppColors.dark : AppColors.light
+        let colors = services.settings.theme.colors(dark: services.settings.darkMode)
         ZStack {
             colors.bg.ignoresSafeArea()
             NavigationStack(path: $router.path) {

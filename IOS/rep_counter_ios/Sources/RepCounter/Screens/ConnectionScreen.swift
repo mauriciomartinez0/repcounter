@@ -139,7 +139,7 @@ private struct SensorEmblem: View {
                 }
             }
             Circle()
-                .fill(failed ? c.redTint : c.surface)
+                .fill(failed ? c.redTint : c.raised)
                 .overlay(Circle().strokeBorder(searching ? c.sensor : .clear, lineWidth: 2))
                 .frame(width: 120, height: 120)
             if failed {

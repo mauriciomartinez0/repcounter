@@ -35,12 +35,15 @@ struct HomeShell: View {
     }
 }
 
-/// Translucent capsule; opaque with Reduce Transparency or more contrast.
+/// Glass capsule (Liquid Glass from iOS 26, blur before that); opaque with
+/// Reduce Transparency or more contrast.
 private struct FloatingTabBar: View {
     @Binding var selected: Int
     @Environment(\.colors) private var c
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var selection
 
     private static let items: [(label: String, icon: AppIconKind)] = [
         ("Rutinas", .list), ("Ejercicios", .dumbbellFill), ("Historial", .history), ("Progreso", .trend),
@@ -53,8 +56,9 @@ private struct FloatingTabBar: View {
         .padding(4)
         .frame(maxWidth: 420)
         .frame(height: 64)
-        .background { glass }
         .contentShape(Capsule())
+        .modifier(BarGlass(opaque: reduceTransparency || contrast == .increased))
+        .animation(reduceMotion ? nil : .spring(duration: 0.35, bounce: 0.2), value: selected)
         .padding(.horizontal, kGutter)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
@@ -62,7 +66,7 @@ private struct FloatingTabBar: View {
 
     private func item(_ index: Int) -> some View {
         let on = index == selected
-        let ink = on ? c.ink : c.ink2
+        let ink = on && c.tintsSelection ? c.selectInk : c.ink
         return Pressable(action: { selected = index }) {
             VStack(spacing: 2) {
                 AppIcon(Self.items[index].icon, color: ink, strokeWidth: on ? 2.4 : 1.75)
@@ -73,23 +77,36 @@ private struct FloatingTabBar: View {
                     .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(on ? c.ink.opacity(c.isDark ? 0.14 : 0.08) : .clear, in: Capsule())
+            .background {
+                if on {
+                    Capsule()
+                        .fill(c.tintsSelection ? c.select : c.ink.opacity(c.isDark ? 0.16 : 0.08))
+                        .overlay(Capsule().strokeBorder(c.selectEdge ?? .clear, lineWidth: 1.5))
+                        .matchedGeometryEffect(id: "selected", in: selection)
+                }
+            }
         }
         .accessibilityAddTraits(on ? .isSelected : [])
     }
+}
 
-    private var glass: some View {
-        let opaque = reduceTransparency || contrast == .increased
-        return ZStack {
-            if opaque {
-                Capsule().fill(c.elevated)
-            } else {
-                Capsule().fill(.ultraThinMaterial)
-                Capsule().fill(c.elevated.opacity(c.isDark ? 0.76 : 0.74))
-            }
-            Capsule().strokeBorder(opaque ? c.control : c.ink.opacity(c.isDark ? 0.16 : 0.1), lineWidth: 1)
+private struct BarGlass: ViewModifier {
+    let opaque: Bool
+    @Environment(\.colors) private var c
+
+    func body(content: Content) -> some View {
+        if opaque {
+            content
+                .background(c.elevated, in: Capsule())
+                .overlay(Capsule().strokeBorder(c.control, lineWidth: 1))
+        } else if #available(iOS 26.0, macOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            content
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(.white.opacity(c.isDark ? 0.16 : 0.5), lineWidth: 0.75))
+                .shadow(color: .black.opacity(c.isDark ? 0.4 : 0.12), radius: 12, y: 8)
         }
-        .shadow(color: .black.opacity(c.isDark ? 0.5 : 0.14), radius: 12, y: 8)
     }
 }
 
@@ -110,7 +127,7 @@ struct TabHeader<Trailing: View>: View {
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
                 SensorBadge()
-                RoundButton(.settings, label: "Ajustes", background: c.surface) { Router.shared.push(.settings) }
+                RoundButton(.settings, label: "Ajustes", background: c.raised) { Router.shared.push(.settings) }
             }
             .frame(height: 44)
             HStack(spacing: 12) {

@@ -1,5 +1,5 @@
-// Design tokens: two themes, neutral actions, lime only for the sensor and the
-// data it measures. Every screen reads its colors from `AppColors` (environment
+// Design tokens. Neutral actions; lime only for the sensor and the data it
+// measures, except in the Lima theme. The palettes are in AppThemes.swift. Every screen reads its colors from `AppColors` (environment
 // `\.colors`) so the dark-mode switch in Ajustes changes the whole app at once.
 
 import CoreText
@@ -23,6 +23,9 @@ extension Color {
         )
     }
 }
+
+/// How a theme draws cards and lists.
+enum ContainerStyle { case filled, outlined, plain }
 
 struct AppColors: Equatable {
     let bg: Color
@@ -53,68 +56,35 @@ struct AppColors: Equatable {
     let scrim: Color
     /// Nil when the sensor dot has no ring (dark theme).
     let dotRing: Color?
+    /// A card inside a sheet, and the buttons inside that card.
+    let sheetCard: Color
+    let sheetButton: Color
+    /// Border of a sheet and, in Contorno, of every container.
+    let outline: Color?
+    /// What is chosen: chips, switches, checkboxes.
+    let select: Color
+    let selectInk: Color
+    let container: ContainerStyle
+    /// The chosen tab and segment use `select` too.
+    let tintsSelection: Bool
     let isDark: Bool
+
+    /// Round buttons and pills straight on the background.
+    var raised: Color { container == .filled ? surface : fill }
+    var segmentInk: Color { tintsSelection ? selectInk : ink }
+    /// Lime on white needs an edge to be seen.
+    var selectEdge: Color? { tintsSelection && !isDark ? selectInk : nil }
 
     /// Aliases of older names.
     var track: Color { fill }
     var mark: Color { sensor }
     var dot: Color { lime }
 
-    /// Counter once the target is reached: lime in both themes, on purpose.
+    /// Counter once the target is reached: lime in every theme, on purpose.
     var hitBg: Color { lime }
     var hitInk: Color { Color(hex: 0x0B0D04) }
 
-    static let light = AppColors(
-        bg: Color(hex: 0xF4F5EF),
-        surface: Color(hex: 0xFFFFFF),
-        elevated: Color(hex: 0xFFFFFF),
-        fill: Color(hex: 0xE7E9DF),
-        line: Color(hex: 0xDCDFD2),
-        control: Color(hex: 0x7E836F),
-        ink: Color(hex: 0x0B0D04),
-        ink2: Color(hex: 0x484C3C),
-        ink3: Color(hex: 0x5F6351),
-        btnBg: Color(hex: 0x0B0D04),
-        btnInk: Color(hex: 0xFFFFFF),
-        segment: Color(hex: 0xFFFFFF),
-        sensor: Color(hex: 0x3F6B00),
-        sensorTint: Color(hex: 0xE4F2C2),
-        lime: Color(hex: 0xC8FF2E),
-        red: Color(hex: 0xB3261E),
-        redTint: Color(hex: 0xFBE4E1),
-        redInk: Color(hex: 0xFFFFFF),
-        amber: Color(hex: 0x8A5200),
-        amberTint: Color(hex: 0xFBECD0),
-        scrim: Color(hex: 0x0B0D04, alpha: 0.4),
-        dotRing: Color(hex: 0x0B0D04),
-        isDark: false
-    )
-
-    static let dark = AppColors(
-        bg: Color(hex: 0x060705),
-        surface: Color(hex: 0x15170F),
-        elevated: Color(hex: 0x1E2117),
-        fill: Color(hex: 0x26291E),
-        line: Color(hex: 0x2C3024),
-        control: Color(hex: 0x767B68),
-        ink: Color(hex: 0xF4F6EC),
-        ink2: Color(hex: 0xB4B8A6),
-        ink3: Color(hex: 0x969A87),
-        btnBg: Color(hex: 0xF4F6EC),
-        btnInk: Color(hex: 0x0B0D04),
-        segment: Color(hex: 0x3A3E30),
-        sensor: Color(hex: 0xC8FF2E),
-        sensorTint: Color(hex: 0x26310C),
-        lime: Color(hex: 0xC8FF2E),
-        red: Color(hex: 0xFF7A70),
-        redTint: Color(hex: 0x37150F),
-        redInk: Color(hex: 0x0B0D04),
-        amber: Color(hex: 0xFFB547),
-        amberTint: Color(hex: 0x33240A),
-        scrim: Color(hex: 0x000000, alpha: 0.6),
-        dotRing: nil,
-        isDark: true
-    )
+    static let light = AppTheme.negro.colors(dark: false)
 }
 
 private struct AppColorsKey: EnvironmentKey {

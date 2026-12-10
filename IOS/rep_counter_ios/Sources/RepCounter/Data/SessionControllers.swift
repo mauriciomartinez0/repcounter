@@ -151,18 +151,27 @@ final class SettingsController {
     private static let kDark = "settings.dark"
     private static let kDeveloper = "settings.developer"
 
+    private static let kTheme = "settings.theme"
+
     private(set) var darkMode = false
+    private(set) var theme = AppTheme.negro
     /// Records every set (raw accelerometer included) for the developer panel.
     private(set) var developerMode = false
 
     func load() {
         darkMode = UserDefaults.standard.bool(forKey: Self.kDark)
         developerMode = UserDefaults.standard.bool(forKey: Self.kDeveloper)
+        theme = UserDefaults.standard.string(forKey: Self.kTheme).flatMap { AppTheme(rawValue: $0) } ?? .negro
     }
 
     func setDeveloperMode(_ value: Bool) {
         developerMode = value
         UserDefaults.standard.set(value, forKey: Self.kDeveloper)
+    }
+
+    func setTheme(_ value: AppTheme) {
+        theme = value
+        UserDefaults.standard.set(value.rawValue, forKey: Self.kTheme)
     }
 
     func setDarkMode(_ value: Bool) {
