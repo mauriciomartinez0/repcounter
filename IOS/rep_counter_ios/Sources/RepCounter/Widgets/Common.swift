@@ -377,7 +377,9 @@ struct SensorBadge: View {
                                           lineWidth: 1.5)
                 )
                 .frame(width: 10, height: 10)
-            Text(connected || !interactive ? "Sensor" : "Conectar")
+            // "Sensor A16E": which of the gym's sensors this is.
+            Text(connected || !interactive
+                 ? (sensor.connectedSensor?.shortId.map { "Sensor \($0)" } ?? "Sensor") : "Conectar")
                 .font(.text(13, .semibold))
                 .foregroundStyle(ink ?? c.ink)
             if let battery {
@@ -398,7 +400,8 @@ struct SensorBadge: View {
             badge
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(connected
-                    ? "Sensor conectado" + (battery.map { ", batería \($0) por ciento" } ?? "")
+                    ? "Sensor " + (sensor.connectedSensor?.shortId.map { "\($0) " } ?? "") + "conectado"
+                        + (battery.map { ", batería \($0) por ciento" } ?? "")
                     : "Sensor sin conectar")
         }
     }

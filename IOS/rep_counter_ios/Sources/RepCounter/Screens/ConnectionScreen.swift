@@ -1,11 +1,13 @@
 import SwiftUI
 
-/// Sensor connection: "Sin conectar", "Buscando sensor", "Sensor no
-/// encontrado".
+/// Sensor connection: "Sin conectar", "Buscando sensor", "Elige tu sensor"
+/// (several in range), "Sensor no encontrado".
 ///
 /// Opened right after signing in it continues to the home screen once
 /// connected. Opened from a sensor badge or before a workout (`popOnConnect`)
-/// it closes instead, and opens the workout `then` when there is one.
+/// it closes instead, and opens the workout `then` when there is one. Opened
+/// while already connected (from Ajustes) it shows which sensor it is and
+/// offers "Cambiar de sensor".
 struct ConnectionScreen: View {
     let popOnConnect: Bool
     let then: WorkoutSpec?
@@ -13,9 +15,11 @@ struct ConnectionScreen: View {
     @Environment(SensorService.self) private var sensor
     @Environment(\.colors) private var c
     @State private var left = false
+    /// Opened while connected: stay to show the sensor until it changes.
+    @State private var managing = false
 
     private func onSensor() {
-        guard !left, sensor.connected else { return }
+        guard !left, !managing, sensor.connected else { return }
         left = true
         tick()
         continueFlow(connected: true)
@@ -36,9 +40,12 @@ struct ConnectionScreen: View {
 
     var body: some View {
         let status = sensor.status
-        let searching = sensor.busy || status == .ready
+        let showsConnected = managing && status == .ready
+        let choosing = status == .scanning && sensor.choosing
+        let searching = sensor.busy || (status == .ready && !showsConnected)
         let failed = status == .failed
-        let (title, message) = texts(searching: searching, failed: failed)
+        let (title, message) = texts(searching: searching, failed: failed, choosing: choosing,
+                                     connected: showsConnected)
 
         GeometryReader { geo in
             ScrollView {
@@ -47,9 +54,13 @@ struct ConnectionScreen: View {
                         .font(.text(15, .semibold))
                         .foregroundStyle(c.ink2)
                         .frame(height: 44)
-                    Spacer(minLength: 0)
-                    SensorEmblem(searching: searching, failed: failed)
-                    Spacer().frame(height: 20)
+                    if choosing {
+                        Spacer().frame(height: 16)
+                    } else {
+                        Spacer(minLength: 0)
+                        SensorEmblem(searching: searching && !showsConnected, failed: failed)
+                        Spacer().frame(height: 20)
+                    }
                     Text(title)
                         .font(.text(28, .bold))
                         .foregroundStyle(c.ink)
@@ -61,12 +72,25 @@ struct ConnectionScreen: View {
                         .foregroundStyle(c.ink2)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 310)
+                    if showsConnected, let details = deviceDetails {
+                        Spacer().frame(height: 8)
+                        Text(details)
+                            .font(.text(13))
+                            .foregroundStyle(c.ink3)
+                            .multilineTextAlignment(.center)
+                    }
                     if failed && !sensor.detail.isEmpty && sensor.failure == .error {
                         Spacer().frame(height: 20)
                         NoteBox(sensor.detail, kind: .error)
                     }
-                    Spacer(minLength: 0)
-                    Spacer(minLength: 0)
+                    if choosing {
+                        Spacer().frame(height: 24)
+                        SensorPickerList()
+                        Spacer(minLength: 0)
+                    } else {
+                        Spacer(minLength: 0)
+                        Spacer(minLength: 0)
+                    }
                 }
                 .padding(.horizontal, kGutter)
                 .frame(maxWidth: .infinity, minHeight: geo.size.height)
@@ -75,26 +99,68 @@ struct ConnectionScreen: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
-                if searching {
-                    SecondaryButton("Cancelar", height: 64, fontSize: 17) { sensor.cancel() }
+                if showsConnected {
+                    PrimaryButton("Listo", height: 64, fontSize: 17) {
+                        left = true
+                        continueFlow(connected: true)
+                    }
+                    TextAction(label: "Cambiar de sensor", weight: .semibold, size: 15) {
+                        // The next connection is the new sensor: close then.
+                        managing = false
+                        sensor.switchSensor()
+                    }
                 } else {
-                    PrimaryButton(failed ? "Reintentar" : "Conectar", height: 64, fontSize: 17) { sensor.connect() }
-                }
-                // Lets someone check their history or edit routines without
-                // the sensor at hand.
-                TextAction(label: popOnConnect ? "Volver" : "Seguir sin sensor", weight: .semibold, size: 15) {
-                    left = true
-                    continueFlow(connected: false)
+                    if searching {
+                        SecondaryButton("Cancelar", height: 64, fontSize: 17) { sensor.cancel() }
+                    } else {
+                        PrimaryButton(failed ? "Reintentar" : "Conectar", height: 64, fontSize: 17) { sensor.connect() }
+                    }
+                    // Lets someone check their history or edit routines without
+                    // the sensor at hand.
+                    TextAction(label: popOnConnect ? "Volver" : "Seguir sin sensor", weight: .semibold, size: 15) {
+                        left = true
+                        // Nobody to pick from the list once the screen is gone.
+                        if sensor.choosing { sensor.cancel() }
+                        continueFlow(connected: false)
+                    }
                 }
             }
             .padding(EdgeInsets(top: 12, leading: kGutter, bottom: 12, trailing: kGutter))
             .background(c.bg.ignoresSafeArea())
         }
-        .onAppear { onSensor() }
+        .onAppear {
+            // From Ajustes while connected: show the sensor instead of closing.
+            if popOnConnect && then == nil && sensor.connected && !left {
+                managing = true
+            } else {
+                onSensor()
+            }
+        }
         .onChange(of: sensor.connected) { _, _ in onSensor() }
+        .onChange(of: sensor.status) { _, status in
+            // Connected elsewhere, then dropped: leave the screen's normal flow.
+            if managing && status != .ready { managing = false }
+        }
     }
 
-    private func texts(searching: Bool, failed: Bool) -> (String, String) {
+    /// "Firmware 1.1.0 · Serie 0123456789ABCDEF", when the sensor says.
+    private var deviceDetails: String? {
+        let info = sensor.deviceInfo
+        let parts = [info.firmware.map { "Firmware \($0)" }, info.serial.map { "Serie \($0)" }].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func texts(searching: Bool, failed: Bool, choosing: Bool, connected: Bool) -> (String, String) {
+        if connected {
+            return ("Conectado", sensor.connectedSensor?.displayName ?? "RepCounter")
+        }
+        if choosing {
+            return ("Elige tu sensor",
+                    "Hay más de uno cerca. Acerca el tuyo al teléfono: queda arriba, con más señal.")
+        }
+        if sensor.status == .connecting, let target = sensor.currentSensor {
+            return ("Conectando", target.displayName)
+        }
         if searching {
             return ("Buscando sensor", "Mantenlo encendido y cerca del teléfono.")
         }
@@ -113,6 +179,84 @@ struct ConnectionScreen: View {
             }
         }
         return ("Sin conectar", "Enciende el sensor y acércalo al teléfono.")
+    }
+}
+
+/// The sensors in range, best signal first. Tapping one connects to it.
+private struct SensorPickerList: View {
+    @Environment(SensorService.self) private var sensor
+    @Environment(\.colors) private var c
+
+    var body: some View {
+        let sensors = sensor.discovered
+        ListCard {
+            ForEach(Array(sensors.enumerated()), id: \.element.id) { index, item in
+                if index > 0 { RowDivider() }
+                row(item)
+            }
+        }
+        .animation(.default, value: sensors.map(\.id))
+    }
+
+    private func row(_ item: DiscoveredSensor) -> some View {
+        let lastUsed = sensor.isLastUsed(item)
+        return Pressable(action: {
+            tick()
+            sensor.choose(item)
+        }) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.displayName)
+                        .font(.text(17, .semibold))
+                        .foregroundStyle(c.ink)
+                    if lastUsed {
+                        Text("Último usado")
+                            .font(.text(12, .semibold))
+                            .foregroundStyle(c.ink)
+                            .padding(.horizontal, 8)
+                            .frame(height: 22)
+                            .background(c.sensorTint, in: Capsule())
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                SignalBars(bars: item.bars)
+                AppIcon(.forward, size: 16, color: c.ink3, strokeWidth: 3)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .frame(minHeight: lastUsed ? 68 : 56)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.displayName + (lastUsed ? ", último usado" : ""))
+        .accessibilityValue("Señal \(signalWord(item.bars))")
+        .accessibilityHint("Conecta con este sensor")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private func signalWord(_ bars: Int) -> String {
+        switch bars {
+        case 3: "fuerte"
+        case 2: "media"
+        case 1: "débil"
+        default: "muy débil"
+        }
+    }
+}
+
+/// Three rising bars; the ones beyond the signal stay hollow.
+private struct SignalBars: View {
+    let bars: Int
+    @Environment(\.colors) private var c
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 3) {
+            ForEach(0..<3, id: \.self) { i in
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(i < bars ? c.sensor : c.line)
+                    .frame(width: 5, height: CGFloat(8 + 5 * i))
+            }
+        }
+        .frame(height: 20)
     }
 }
 

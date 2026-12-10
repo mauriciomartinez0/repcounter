@@ -94,6 +94,27 @@ lo muestra junto al indicador "SENSOR" mientras está conectado; a partir de
   el firmware nuevo no aparece la batería, olvida el sensor en Ajustes →
   Bluetooth o apaga y prende el Bluetooth.
 
+## Varios sensores en el mismo gimnasio
+
+Desde el firmware 1.1.0 cada placa se anuncia como `RepCounter-XXXX`: las 4
+cifras salen del id de fábrica del nRF52840 (`rep_counter_ble/sensor_id.h`
+explica cómo). La respuesta de escaneo lleva además el id completo (datos del
+fabricante, compañía 0xFFFF de prueba), y el Device Information Service
+(0x180A) da modelo, número de serie (el id completo) y versión del firmware.
+
+- La app se acuerda del último sensor conectado y se conecta solo a ese
+  cuando lo ve. Sin ninguno recordado y con un solo sensor cerca, se conecta a
+  ese, como antes. Si hay varios (o el recordado no está), muestra la lista
+  ordenada por señal, con "Último usado" en el anterior.
+- **Cambiar de sensor:** Ajustes → Sensor → Cambiar de sensor. Desconecta,
+  olvida la preferencia y vuelve a buscar mostrando la lista.
+- El firmware anterior sigue apareciendo, como "RepCounter (sin ID)"; se
+  recuerda por el UUID que iOS le da en este teléfono.
+- La píldora del sensor dice "Sensor XXXX" mientras está conectado; el número
+  de serie y el firmware se ven en Ajustes → Sensor.
+- Con `SensorSimulated` hay tres sensores falsos (uno sin ID) para probar la
+  lista.
+
 ## Sensor sobre la pila de pesas
 
 En los 30 ejercicios de polea y las 17 máquinas de selector (se cambia el

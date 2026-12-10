@@ -94,6 +94,15 @@ struct SettingsScreen: View {
                         }
                     }
                     section("Sincronización") { SyncStatusCard() }
+                    section("Sensor") {
+                        // Which one, and "Cambiar de sensor", live in the connection screen.
+                        ListCard {
+                            ListRow(sensor.connectedSensor?.displayName ?? "Sin conectar",
+                                    subtitle: sensor.connected ? "Conectado" : nil,
+                                    icon: .sensor, chevron: true,
+                                    action: { Router.shared.push(.connection(then: nil)) })
+                        }
+                    }
                     section("Desarrollador") {
                         ListCard {
                             developerRow
