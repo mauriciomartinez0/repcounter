@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -65,3 +66,11 @@ def new_opaque_token() -> tuple[str, bytes]:
 
 def hash_opaque_token(token: str) -> bytes:
     return hashlib.sha256(token.encode()).digest()
+
+
+def hash_invitation_code(code: str) -> bytes:
+    """HMAC con la clave del servidor: el código de invitación es corto (40
+    bits), así que un SHA-256 simple se podría revertir probando todos si se
+    filtrara la base. Sin JWT_SECRET no se puede."""
+    key = get_settings().jwt_secret.encode()
+    return hmac.new(key, b"invitation:" + code.encode(), hashlib.sha256).digest()

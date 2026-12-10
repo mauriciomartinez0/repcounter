@@ -38,7 +38,7 @@ from app.schemas import (
     ProgressRange,
     TrainerClient,
 )
-from app.security import hash_opaque_token
+from app.security import hash_invitation_code
 
 router = APIRouter(prefix="/trainer", tags=["entrenador"])
 invitations_router = APIRouter(prefix="/invitations", tags=["entrenador"])
@@ -68,6 +68,14 @@ def _normalize(code: str) -> str:
 async def create_invitation(user: Trainer, conn: Conn) -> InvitationCreated:
     """Código de un solo uso que vence en 7 días. El código solo aparece en
     esta respuesta: el servidor guarda su hash."""
+    # Bloquea la fila del entrenador: si a la vez desactiva el modo
+    # entrenador (PATCH /me), una de las dos espera a la otra y no queda una
+    # invitación viva de alguien que ya no es entrenador.
+    cur = await conn.execute(
+        "SELECT is_trainer FROM users WHERE id = %s FOR SHARE", (user["id"],)
+    )
+    if not (await cur.fetchone())["is_trainer"]:
+        raise ApiError(403, "not_trainer", "Activa el modo entrenador primero.")
     code = "".join(secrets.choice(_ALPHABET) for _ in range(CODE_LENGTH))
     cur = await conn.execute(
         """
@@ -75,7 +83,7 @@ async def create_invitation(user: Trainer, conn: Conn) -> InvitationCreated:
         VALUES (%s, %s, now() + make_interval(days => %s))
         RETURNING id, expires_at
         """,
-        (user["id"], hash_opaque_token(code), INVITATION_DAYS),
+        (user["id"], hash_invitation_code(code), INVITATION_DAYS),
     )
     row = await cur.fetchone()
     return InvitationCreated(
@@ -113,19 +121,31 @@ async def _find_invitation(
     conn: AsyncConnection, code: str, me: UUID, for_update: bool = False
 ) -> tuple[dict, bool]:
     """Devuelve (invitación con el nombre del entrenador, ya la aceptó este
-    mismo usuario y el vínculo sigue activo)."""
+    mismo usuario y el vínculo sigue activo).
+
+    Al aceptar (for_update) bloquea, en modo compartido, la fila del
+    entrenador y después la invitación: si este desactiva el modo entrenador
+    a la vez (PATCH /me bloquea las mismas filas en ese orden), una de las
+    dos espera y nunca queda un vínculo activo con quien ya no es entrenador."""
+    code_hash = hash_invitation_code(_normalize(code))
+    if for_update:
+        await conn.execute(
+            """
+            SELECT 1 FROM users
+             WHERE id = (SELECT trainer_id FROM trainer_invitations WHERE code_hash = %s)
+               FOR SHARE
+            """,
+            (code_hash,),
+        )
     cur = await conn.execute(
         f"""
-        SELECT i.*, u.name AS trainer_name, u.is_trainer,
-               EXISTS (SELECT 1 FROM trainer_clients l
-                        WHERE l.trainer_id = i.trainer_id AND l.client_id = %(me)s
-                          AND l.ended_at IS NULL) AS linked
+        SELECT i.*, u.name AS trainer_name, u.is_trainer
           FROM trainer_invitations i
           JOIN users u ON u.id = i.trainer_id
-         WHERE i.code_hash = %(hash)s
+         WHERE i.code_hash = %s
          {"FOR UPDATE OF i" if for_update else ""}
         """,
-        {"hash": hash_opaque_token(_normalize(code)), "me": me},
+        (code_hash,),
     )
     inv = await cur.fetchone()
     if inv is None or not inv["is_trainer"]:
@@ -133,9 +153,19 @@ async def _find_invitation(
     if inv["trainer_id"] == me:
         raise ApiError(422, "own_invitation", "No puedes aceptar tu propia invitación.")
     if inv["used_at"] is not None:
-        # Reintento de quien ya la aceptó: se responde igual que la primera vez.
-        if inv["used_by"] == me and inv["linked"]:
-            return inv, True
+        # Reintento de quien ya la aceptó: se responde igual que la primera
+        # vez. El vínculo se consulta aparte: si la otra aceptación terminó
+        # mientras esta esperaba el bloqueo, solo una consulta nueva lo ve.
+        if inv["used_by"] == me:
+            cur = await conn.execute(
+                """
+                SELECT 1 FROM trainer_clients
+                 WHERE trainer_id = %s AND client_id = %s AND ended_at IS NULL
+                """,
+                (inv["trainer_id"], me),
+            )
+            if await cur.fetchone() is not None:
+                return inv, True
         raise ApiError(410, "invitation_used", "Esa invitación ya se usó.")
     if inv["expires_at"] <= datetime.now(UTC):
         raise ApiError(410, "invitation_expired", "Esa invitación ya venció. Pide otra.")
@@ -231,7 +261,7 @@ async def end_client(cid: UUID, user: CurrentUser, conn: Conn) -> None:
     quedan en la cuenta del cliente. Idempotente."""
     await conn.execute(
         """
-        UPDATE trainer_clients SET ended_at = now(), ended_by = %(me)s
+        UPDATE trainer_clients SET ended_at = GREATEST(now(), linked_at), ended_by = %(me)s
          WHERE trainer_id = %(me)s AND client_id = %(client)s AND ended_at IS NULL
         """,
         {"me": user["id"], "client": cid},

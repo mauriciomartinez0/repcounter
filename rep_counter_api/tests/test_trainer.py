@@ -1,4 +1,6 @@
+import hashlib
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import psycopg
@@ -495,3 +497,75 @@ def test_deleting_the_trainer_account_keeps_client_data(client, trainer, athlete
     with psycopg.connect(TEST_URL) as conn:
         assert conn.execute("SELECT count(*) FROM trainer_clients").fetchone()[0] == 0
         assert conn.execute("SELECT count(*) FROM trainer_invitations").fetchone()[0] == 0
+
+
+# --- Concurrencia y defensa ---------------------------------------------------
+
+
+def test_simultaneous_accepts_by_the_same_client_all_succeed(client, trainer, athlete):
+    code = invite(client, trainer)["code"]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        responses = list(pool.map(
+            lambda _: client.post(f"/invitations/{code}/accept", headers=athlete), range(4)))
+    assert [r.status_code for r in responses] == [200] * 4
+    with psycopg.connect(TEST_URL) as conn:
+        assert conn.execute("SELECT count(*) FROM trainer_clients").fetchone()[0] == 1
+
+
+def test_accept_racing_trainer_mode_off_never_leaves_a_link(client, trainer):
+    athletes = [auth(register(client, email=f"a{n}@correo.com")) for n in range(6)]
+    for athlete in athletes:
+        client.patch("/me", headers=trainer, json={"isTrainer": True})
+        code = invite(client, trainer)["code"]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            accepted = pool.submit(client.post, f"/invitations/{code}/accept", headers=athlete)
+            off = pool.submit(client.patch, "/me", headers=trainer, json={"isTrainer": False})
+            assert off.result().status_code == 200
+            assert accepted.result().status_code in (200, 404)
+        with psycopg.connect(TEST_URL) as conn:
+            dangling = conn.execute(
+                """
+                SELECT count(*) FROM trainer_clients l JOIN users u ON u.id = l.trainer_id
+                 WHERE l.ended_at IS NULL AND NOT u.is_trainer
+                """
+            ).fetchone()[0]
+            live = conn.execute(
+                """
+                SELECT count(*) FROM trainer_invitations i JOIN users u ON u.id = i.trainer_id
+                 WHERE i.used_at IS NULL AND NOT u.is_trainer
+                """
+            ).fetchone()[0]
+        assert (dangling, live) == (0, 0)
+
+
+def test_links_to_someone_no_longer_trainer_do_not_count(client, trainer, athlete, cid):
+    rid = str(uuid.uuid4())
+    client.put(f"{base(cid)}/routines/{rid}", headers=trainer, json=make_routine())
+    # Como si el modo entrenador se hubiera desactivado sin terminar el vínculo.
+    with psycopg.connect(TEST_URL, autocommit=True) as conn:
+        conn.execute("UPDATE users SET is_trainer = false")
+    assert client.get("/me/trainers", headers=athlete).json() == []
+    edit = make_routine(name="Mía", edited_at=now() + timedelta(minutes=1))
+    assert client.put(f"/routines/{rid}", headers=athlete, json=edit).status_code == 200
+    assert client.get(f"{base(cid)}/routines", headers=trainer).status_code == 404
+
+
+def test_assign_retry_after_the_copy_was_deleted(client, trainer, athlete, cid):
+    template = str(uuid.uuid4())
+    client.put(f"/routines/{template}", headers=trainer, json=make_routine())
+    body = {"templateId": template, "newId": str(uuid.uuid4())}
+    assert client.post(f"{base(cid)}/routines/assign", headers=trainer, json=body).status_code == 201
+    client.delete(f"{base(cid)}/routines/{body['newId']}", headers=trainer)
+    r = client.post(f"{base(cid)}/routines/assign", headers=trainer, json=body)
+    assert r.status_code == 410
+    assert r.json()["error"]["code"] == "routine_deleted"
+
+
+def test_invitation_codes_are_stored_as_hmac(client, trainer):
+    from app.security import hash_invitation_code
+
+    code = invite(client, trainer)["code"]
+    with psycopg.connect(TEST_URL) as conn:
+        stored = bytes(conn.execute("SELECT code_hash FROM trainer_invitations").fetchone()[0])
+    assert stored == hash_invitation_code(code)
+    assert stored != hashlib.sha256(code.encode()).digest()

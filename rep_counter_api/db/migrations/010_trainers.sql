@@ -6,7 +6,8 @@
 --   momento el entrenador ya no ve ni toca nada del cliente. Volver a
 --   vincularse crea una fila nueva. Solo puede haber un vínculo activo por par.
 -- * trainer_invitations: código que el entrenador comparte con el cliente. Se
---   guarda solo el hash (como password_reset_tokens), vence y sirve una vez.
+--   guarda solo su HMAC con la clave del servidor (el código es corto y un
+--   hash simple se podría revertir), vence y sirve una vez.
 
 ALTER TABLE users ADD COLUMN is_trainer boolean NOT NULL DEFAULT false;
 

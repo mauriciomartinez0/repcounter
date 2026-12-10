@@ -39,9 +39,12 @@ async def update_me(body: UpdateMeIn, user: CurrentUser, conn: Conn) -> User:
     )
     updated = await cur.fetchone()
     if user["is_trainer"] and not updated["is_trainer"]:
+        # GREATEST: un vínculo aceptado mientras esta petición esperaba el
+        # bloqueo de la fila tiene linked_at posterior a now() (inicio de esta
+        # transacción). Lo mismo al terminar vínculos en las otras rutas.
         await conn.execute(
             """
-            UPDATE trainer_clients SET ended_at = now(), ended_by = %(me)s
+            UPDATE trainer_clients SET ended_at = GREATEST(now(), linked_at), ended_by = %(me)s
              WHERE trainer_id = %(me)s AND ended_at IS NULL
             """,
             {"me": user["id"]},
@@ -122,7 +125,7 @@ async def my_trainers(user: CurrentUser, conn: Conn) -> list[MyTrainer]:
         """
         SELECT u.id, u.name, l.linked_at
           FROM trainer_clients l
-          JOIN users u ON u.id = l.trainer_id
+          JOIN users u ON u.id = l.trainer_id AND u.is_trainer
          WHERE l.client_id = %s AND l.ended_at IS NULL
          ORDER BY l.linked_at
         """,
@@ -138,7 +141,7 @@ async def leave_trainer(trainer_id: UUID, user: CurrentUser, conn: Conn) -> None
     editar. Idempotente."""
     await conn.execute(
         """
-        UPDATE trainer_clients SET ended_at = now(), ended_by = %(me)s
+        UPDATE trainer_clients SET ended_at = GREATEST(now(), linked_at), ended_by = %(me)s
          WHERE trainer_id = %(trainer)s AND client_id = %(me)s AND ended_at IS NULL
         """,
         {"me": user["id"], "trainer": trainer_id},

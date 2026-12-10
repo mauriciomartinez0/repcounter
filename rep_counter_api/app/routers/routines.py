@@ -105,8 +105,9 @@ async def _ensure_may_write(conn: AsyncConnection, scope: Scope, existing: dict)
         return
     cur = await conn.execute(
         """
-        SELECT 1 FROM trainer_clients
-         WHERE trainer_id = %s AND client_id = %s AND ended_at IS NULL
+        SELECT 1 FROM trainer_clients l
+          JOIN users t ON t.id = l.trainer_id AND t.is_trainer
+         WHERE l.trainer_id = %s AND l.client_id = %s AND l.ended_at IS NULL
         """,
         (existing["assigned_by"], scope.owner_id),
     )
@@ -232,11 +233,14 @@ async def assign_routine(
     (creada ahora, copia). Repetir con el mismo newId devuelve la misma copia."""
     assert scope.trainer_id is not None
     cur = await conn.execute(
-        "SELECT user_id, source_routine_id FROM routines WHERE id = %s", (body.new_id,)
+        "SELECT user_id, source_routine_id, deleted_at FROM routines WHERE id = %s",
+        (body.new_id,),
     )
     existing = await cur.fetchone()
     if existing is not None:
         if existing["user_id"] == scope.owner_id and existing["source_routine_id"] == body.template_id:
+            if existing["deleted_at"] is not None:
+                raise ApiError(410, "routine_deleted", "Esa rutina ya se borró. Asígnala con otro id.")
             return False, (await _load(conn, "r.id = %s", (body.new_id,)))[0]
         raise ApiError(409, "id_conflict", "Ese id ya está en uso. Genera otro.")
 
