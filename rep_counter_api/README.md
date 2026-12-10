@@ -153,8 +153,10 @@ Reglas:
 - Sin vínculo activo, o si quien llama no es entrenador, todo
   `/trainer/clients/{cid}/...` responde `404` (nunca `403`).
 - Las rutinas se **copian** a la cuenta del cliente: `assignedBy` = entrenador
-  y `sourceRoutineId` = plantilla. Lo que el entrenador escribe por estas rutas
-  queda con `assignedBy` = él.
+  y `sourceRoutineId` = plantilla. Las que el entrenador crea por estas rutas
+  quedan con `assignedBy` = él.
+- El entrenador ve todas las rutinas del cliente, pero solo edita o borra las
+  que asignó él: `403 routine_not_assigned_by_trainer`.
 - Mientras el vínculo siga activo, el cliente no puede editar ni borrar una
   rutina con `assignedBy` de ese entrenador: `403 routine_managed_by_trainer`.
   Sí puede duplicarla (es una rutina nueva). Al terminar el vínculo, sí.

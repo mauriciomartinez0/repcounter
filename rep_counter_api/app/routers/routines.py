@@ -86,10 +86,22 @@ async def check_exercises(conn: AsyncConnection, ids: set[str]) -> None:
         )
 
 
-async def _ensure_not_managed(conn: AsyncConnection, scope: Scope, existing: dict) -> None:
-    """El cliente no puede tocar una rutina de su entrenador mientras el
-    vínculo con ese entrenador siga activo. Al terminar el vínculo, sí."""
-    if scope.trainer_id is not None or existing["assigned_by"] is None:
+async def _ensure_may_write(conn: AsyncConnection, scope: Scope, existing: dict) -> None:
+    """Quién puede editar o borrar una rutina que ya existe:
+
+    - El entrenador, solo las que asignó él; las que creó el cliente (u otro
+      entrenador) las puede ver pero no cambiar.
+    - El cliente, cualquiera salvo las de un entrenador con el que el vínculo
+      siga activo. Al terminar el vínculo, también esas."""
+    if scope.trainer_id is not None:
+        if existing["assigned_by"] != scope.trainer_id:
+            raise ApiError(
+                403,
+                "routine_not_assigned_by_trainer",
+                "Solo puedes cambiar las rutinas que asignaste tú.",
+            )
+        return
+    if existing["assigned_by"] is None:
         return
     cur = await conn.execute(
         """
@@ -156,20 +168,16 @@ async def put_routine(
             raise ApiError(409, "id_conflict", "Ese id ya está en uso. Genera otro.")
         if existing["deleted_at"] is not None:
             raise ApiError(410, "routine_deleted", "Esa rutina se borró en otro dispositivo.")
-        await _ensure_not_managed(conn, scope, existing)
+        await _ensure_may_write(conn, scope, existing)
         if existing["edited_at"] > body.edited_at:
             # El servidor tiene una edición posterior: gana esa.
             current = await _load(conn, "r.id = %s", (routine_id,))
             return RoutineWriteResult(routine=current[0], applied=False)
-        # Lo que escribe el entrenador queda a su nombre; lo que edita el
+        # assigned_by no cambia: el entrenador solo edita las suyas, y el
         # cliente (ya sin vínculo) conserva quién la asignó.
         await conn.execute(
-            """
-            UPDATE routines SET name = %s, edited_at = %s,
-                   assigned_by = COALESCE(%s, assigned_by)
-             WHERE id = %s
-            """,
-            (body.name, body.edited_at, scope.trainer_id, routine_id),
+            "UPDATE routines SET name = %s, edited_at = %s WHERE id = %s",
+            (body.name, body.edited_at, routine_id),
         )
         await conn.execute("DELETE FROM routine_items WHERE routine_id = %s", (routine_id,))
     else:
@@ -212,7 +220,7 @@ async def delete_routine(conn: AsyncConnection, scope: Scope, routine_id: UUID) 
     existing = await cur.fetchone()
     if existing is None:
         return
-    await _ensure_not_managed(conn, scope, existing)
+    await _ensure_may_write(conn, scope, existing)
     await conn.execute("UPDATE routines SET deleted_at = now() WHERE id = %s", (routine_id,))
     await conn.execute("DELETE FROM routine_items WHERE routine_id = %s", (routine_id,))
 

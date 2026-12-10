@@ -4,8 +4,8 @@
 -- (user_id = cliente): las sesiones referencian (user_id, routine_id), así que
 -- una rutina compartida no podría usarse en las sesiones del cliente.
 --
--- * routines.assigned_by: el entrenador que la asignó o la editó por última
---   vez. Mientras el vínculo siga activo, el cliente no puede editarla ni
+-- * routines.assigned_by: el entrenador que la asignó o la creó. Solo él la
+--   puede editar o borrar desde sus rutas. Mientras el vínculo siga activo, el cliente no puede editarla ni
 --   borrarla (sí duplicarla).
 -- * routines.source_routine_id: la plantilla del entrenador de la que salió.
 -- * workout_sessions.recorded_by: el entrenador que la grabó para el cliente;

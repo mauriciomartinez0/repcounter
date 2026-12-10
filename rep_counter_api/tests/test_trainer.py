@@ -309,6 +309,37 @@ def test_trainer_crud_on_client_routines(client, trainer, athlete, cid):
     assert changes[0]["id"] == rid and changes[0]["deletedAt"] is not None
 
 
+def test_trainer_cannot_take_over_client_routines(client, trainer, athlete, cid):
+    own = str(uuid.uuid4())
+    client.put(f"/routines/{own}", headers=athlete, json=make_routine(name="Mía"))
+    # La puede ver...
+    assert client.get(f"{base(cid)}/routines/{own}", headers=trainer).json()["name"] == "Mía"
+    listed = client.get(f"{base(cid)}/routines", headers=trainer).json()["routines"]
+    assert [r["id"] for r in listed] == [own]
+    # ...pero no cambiarla ni borrarla.
+    edit = make_routine(name="Del entrenador", edited_at=now() + timedelta(minutes=1))
+    r = client.put(f"{base(cid)}/routines/{own}", headers=trainer, json=edit)
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "routine_not_assigned_by_trainer"
+    r = client.delete(f"{base(cid)}/routines/{own}", headers=trainer)
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "routine_not_assigned_by_trainer"
+    routine = client.get(f"/routines/{own}", headers=athlete).json()
+    assert (routine["name"], routine["assignedBy"], routine["deletedAt"]) == ("Mía", None, None)
+
+    # Tampoco las que asignó otro entrenador.
+    other = auth(register(client, email="otro.entrenador@correo.com", name="Otro"))
+    client.patch("/me", headers=other, json={"isTrainer": True})
+    link(client, other, athlete)
+    theirs = str(uuid.uuid4())
+    client.put(f"{base(cid)}/routines/{theirs}", headers=other, json=make_routine())
+    r = client.put(f"{base(cid)}/routines/{theirs}", headers=trainer, json=edit)
+    assert r.status_code == 403
+    assert client.delete(f"{base(cid)}/routines/{theirs}", headers=trainer).status_code == 403
+    # Lo que no existe sigue siendo idempotente.
+    assert client.delete(f"{base(cid)}/routines/{uuid.uuid4()}", headers=trainer).status_code == 204
+
+
 def test_client_cannot_edit_assigned_routine_while_linked(client, trainer, athlete, cid):
     rid = str(uuid.uuid4())
     client.put(f"{base(cid)}/routines/{rid}", headers=trainer, json=make_routine())
