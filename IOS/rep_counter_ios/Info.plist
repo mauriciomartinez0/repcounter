@@ -37,6 +37,19 @@
     <key>LSSupportsOpeningDocumentsInPlace</key>
     <true/>
 
+    <!-- Invitation links from a trainer: repcounter://invite/{code}. -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.mauromm.repcounter.invite</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>repcounter</string>
+            </array>
+        </dict>
+    </array>
+
     <key>UISupportedInterfaceOrientations</key>
     <array>
         <string>UIInterfaceOrientationPortrait</string>

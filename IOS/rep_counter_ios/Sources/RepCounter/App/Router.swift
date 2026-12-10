@@ -53,6 +53,10 @@ enum Route: Hashable {
     case routineProgress(String, client: ClientRef? = nil)
     case devPanel
     case devCapture(String)
+    /// A trainer's client: their routines, history and progress.
+    case clientDetail(ClientRef)
+    /// The trainer's invitations: create one, see and revoke the pending.
+    case invitations
 
     /// The trainer's client whose data this screen is about; nil when it is
     /// the user's own. RouteScreen gives the screen that client's repository.
@@ -64,18 +68,27 @@ enum Route: Hashable {
              .summary(_, _, let client), .manualSession(let client), .progress(_, let client),
              .routineProgress(_, let client), .routineLibrary(let client), .libraryProgram(_, let client):
             client
-        case .register, .settings, .picker, .devPanel, .devCapture:
+        case .clientDetail(let client):
+            client
+        case .register, .settings, .picker, .devPanel, .devCapture, .invitations:
             nil
         }
+    }
+
+    /// The first screen of a client, which already says who it is.
+    var isClientHome: Bool {
+        if case .clientDetail = self { return true }
+        return false
     }
 }
 
 /// The tabs of the home screen, in the order they show.
 enum HomeTab: Hashable, CaseIterable {
-    case routines, exercises, history, progress
+    case clients, routines, exercises, history, progress
 
     var label: String {
         switch self {
+        case .clients: "Clientes"
         case .routines: "Rutinas"
         case .exercises: "Ejercicios"
         case .history: "Historial"
@@ -85,6 +98,7 @@ enum HomeTab: Hashable, CaseIterable {
 
     var icon: AppIconKind {
         switch self {
+        case .clients: .people
         case .routines: .list
         case .exercises: .dumbbellFill
         case .history: .history
@@ -94,7 +108,8 @@ enum HomeTab: Hashable, CaseIterable {
 
     /// The tabs `user` sees.
     static func visible(for user: UserProfile?) -> [HomeTab] {
-        [.routines, .exercises, .history, .progress]
+        // A trainer starts with the clients.
+        (user?.isTrainer == true ? [.clients] : []) + [.routines, .exercises, .history, .progress]
     }
 }
 
@@ -135,6 +150,16 @@ final class Router {
 
     /// Back to the first screen of the current root.
     func popToFirst() { path = [] }
+
+    /// Back to the screen of `client` when working on a client's data (the
+    /// trainer stays with that client), else to the first screen.
+    func popToStart(of client: ClientRef?) {
+        if let client, let index = path.firstIndex(of: .clientDetail(client)) {
+            path = Array(path.prefix(index + 1))
+        } else {
+            popToFirst()
+        }
+    }
 
     func reset(to root: RootScreen) {
         path = []

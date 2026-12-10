@@ -40,6 +40,8 @@ final class AppServices {
     let auth: AuthController
     let settings: SettingsController
     let sensor: SensorService
+    /// Trainer mode and the user's trainers.
+    let trainer: TrainerController
 
     init(baseUrl: String) {
         api = ApiClient(baseUrl: baseUrl, tokens: KeychainTokenStore())
@@ -49,6 +51,7 @@ final class AppServices {
         auth = AuthController(api: api)
         settings = SettingsController()
         sensor = SensorService(simulated: AppConfig.simulateSensor)
+        trainer = TrainerController(api: api, repositories: repositories)
     }
 
     func load() {
@@ -59,7 +62,18 @@ final class AppServices {
         // in, and on sign out or an expired session nothing of theirs stays on
         // screen.
         repositories.switchUser(auth.user?.id)
-        auth.onUserChanged = { [weak self] id in self?.repositories.switchUser(id) }
+        trainer.switchUser(auth.user?.id)
+        trainer.pendingCode = TrainerController.launchCode
+        TrainerController.launchCode = nil
+        auth.onUserChanged = { [weak self] id in
+            self?.repositories.switchUser(id)
+            self?.trainer.switchUser(id)
+        }
+        repositories.onRefused = { showMessage($0) }
+        repositories.onClientGone = { [weak self] client, pending in
+            self?.trainer.clientUnlinked(client)
+            leaveClient(client, pending: pending)
+        }
     }
 }
 
@@ -96,6 +110,16 @@ private struct AppEntry: View {
                 RootView(services: services)
             } else {
                 Color.clear
+            }
+        }
+        .onOpenURL { url in
+            // repcounter://invite/{code}. Before the app is ready, kept for
+            // when it is.
+            guard let code = TrainerController.inviteCode(from: url) else { return }
+            if let services {
+                services.trainer.pendingCode = code
+            } else {
+                TrainerController.launchCode = code
             }
         }
         .task {
@@ -147,6 +171,7 @@ struct RootView: View {
         .environment(services.auth)
         .environment(services.settings)
         .environment(services.sensor)
+        .environment(services.trainer)
         .preferredColorScheme(colors.isDark && !router.limeScreen ? .dark : .light)
         .tint(colors.ink)
         .onChange(of: services.auth.signedIn) { wasSignedIn, signedIn in
@@ -154,6 +179,15 @@ struct RootView: View {
             // or the server rejecting the session (password changed elsewhere,
             // token stolen).
             if wasSignedIn && !signedIn { router.reset(to: .login) }
+            if signedIn {
+                offerPendingInvitation()
+                Task { await services.trainer.refreshTrainers() }
+            }
+        }
+        .onChange(of: services.trainer.pendingCode) { _, _ in offerPendingInvitation() }
+        .task {
+            offerPendingInvitation()
+            if services.auth.signedIn { await services.trainer.refreshTrainers() }
         }
         .onChange(of: scenePhase) { old, phase in
             // Coming back to the app is the natural moment to catch up: changes
@@ -162,9 +196,17 @@ struct RootView: View {
                 Task {
                     await services.repositories.syncAll()
                     await services.auth.refreshProfile()
+                    await services.trainer.refreshTrainers()
                 }
             }
         }
+    }
+
+    /// An invitation from a link, once someone is signed in to accept it.
+    private func offerPendingInvitation() {
+        guard services.auth.signedIn, let code = services.trainer.pendingCode else { return }
+        services.trainer.pendingCode = nil
+        Task { await acceptInvitation(code: code, trainer: services.trainer) }
     }
 
     @ViewBuilder
@@ -191,6 +233,11 @@ struct RouteScreen: View {
         destination
             .environment(repository)
             .id(ObjectIdentifier(repository))
+            // Whose account this is, on every screen of a client's, so the
+            // trainer never records a workout in the wrong one.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let client = route.client, !route.isClientHome { ClientBanner(name: client.name) }
+            }
     }
 
     @ViewBuilder
@@ -214,6 +261,8 @@ struct RouteScreen: View {
         case .routineProgress(let id, _): RoutineProgressScreen(routineId: id)
         case .devPanel: DevPanelScreen()
         case .devCapture(let id): DevCaptureScreen(captureId: id)
+        case .clientDetail: ClientDetailScreen()
+        case .invitations: InvitationsScreen()
         }
     }
 }

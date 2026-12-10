@@ -26,7 +26,15 @@ struct SummaryScreen: View {
         self.route = route
     }
 
+    /// A trainer sees a client's session the client recorded, but cannot
+    /// change it (the server would refuse).
+    private var canChange: Bool { justFinished || repo.canChange(session) }
+
     private func edit(_ exerciseId: String, _ name: String, sets: [SetRecord]? = nil) {
+        guard canChange else {
+            showMessage("Este entrenamiento lo registró tu cliente: solo puedes verlo.")
+            return
+        }
         Task {
             await editExerciseSets(
                 exerciseName: name,
@@ -157,7 +165,7 @@ struct SummaryScreen: View {
                 repo.commitSession(session.id)
             }
             Router.shared.blocked.remove(route)
-            Router.shared.popToFirst()
+            Router.shared.popToStart(of: repo.client)
         } else {
             Router.shared.pop()
         }
@@ -215,7 +223,10 @@ struct SummaryScreen: View {
                             }
                         }
                     }
-                    if justFinished && session.sets.isEmpty {
+                    if !canChange {
+                        NoteBox("Lo registró tu cliente: puedes verlo, pero no cambiarlo ni eliminarlo.")
+                            .padding(.top, 12)
+                    } else if justFinished && session.sets.isEmpty {
                         NoteBox("Eliminaste todas las series: al tocar Listo no se guarda el entrenamiento.",
                                 kind: .warning, icon: .warning)
                     } else {
@@ -228,18 +239,20 @@ struct SummaryScreen: View {
                             .padding(.top, 8)
                     }
 
-                    ListCard {
-                        ListRow("Agregar ejercicio", icon: .plus, action: addExercise)
-                            .accessibilityLabel("Agregar un ejercicio que no quedó registrado")
-                        if !justFinished && session.isFree
-                            && !repo.mergeCandidates(for: session, limit: 1).isEmpty {
-                            RowDivider(inset: 52)
-                            ListRow("Unir con otro entrenamiento libre", icon: .link, action: merge)
+                    if canChange {
+                        ListCard {
+                            ListRow("Agregar ejercicio", icon: .plus, action: addExercise)
+                                .accessibilityLabel("Agregar un ejercicio que no quedó registrado")
+                            if !justFinished && session.isFree
+                                && !repo.mergeCandidates(for: session, limit: 1).isEmpty {
+                                RowDivider(inset: 52)
+                                ListRow("Unir con otro entrenamiento libre", icon: .link, action: merge)
+                            }
                         }
+                        .padding(.top, 12)
                     }
-                    .padding(.top, 12)
 
-                    if !justFinished {
+                    if !justFinished && canChange {
                         ListCard {
                             ListRow("Eliminar entrenamiento", icon: .trash, titleColor: c.red, action: deleteWorkout)
                         }
@@ -269,7 +282,7 @@ struct SummaryScreen: View {
                     .foregroundStyle(c.ink2)
                     .padding(.bottom, 4)
             }
-            if session.isFree {
+            if session.isFree && canChange {
                 Pressable(action: rename, label: "\(session.title). Cambiar el nombre") {
                     HStack(spacing: 10) {
                         ScreenTitle(session.title)
@@ -282,16 +295,21 @@ struct SummaryScreen: View {
             } else {
                 ScreenTitle(session.title)
             }
-            Pressable(action: editDate, label: "\(formatDay(session.startedAt)), "
-                      + "\(formatTime(session.startedAt)), \(countText). Cambiar la fecha") {
+            Pressable(action: canChange ? editDate : nil, label: "\(formatDay(session.startedAt)), "
+                      + "\(formatTime(session.startedAt)), \(countText)" + (canChange ? ". Cambiar la fecha" : "")) {
                 HStack(spacing: 8) {
                     Text("\(formatDay(session.startedAt)) · \(formatTime(session.startedAt)) · \(countText)")
                         .font(.text(15))
                         .foregroundStyle(c.ink2)
                         .multilineTextAlignment(.leading)
-                    AppIcon(.edit, size: 16, color: c.ink2)
+                    if canChange { AppIcon(.edit, size: 16, color: c.ink2) }
                 }
                 .frame(minHeight: 44, alignment: .leading)
+            }
+            if let recorder = recorderLabel(session, in: repo) {
+                Text(recorder)
+                    .font(.text(13, .medium))
+                    .foregroundStyle(c.ink3)
             }
         }
     }

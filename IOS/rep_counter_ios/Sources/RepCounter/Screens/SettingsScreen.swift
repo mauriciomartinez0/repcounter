@@ -93,6 +93,8 @@ struct SettingsScreen: View {
                             accountRow("Correo", auth.user?.email ?? "—", size: 15)
                         }
                     }
+                    MyTrainersSection()
+                    TrainerModeSection()
                     section("Sincronización") { SyncStatusCard() }
                     section("Desarrollador") {
                         ListCard {
