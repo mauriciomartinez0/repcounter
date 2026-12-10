@@ -364,6 +364,13 @@ struct Routine: Hashable, Identifiable {
     /// offline, the later edit wins.
     var editedAt: Date?
 
+    /// The trainer who wrote it into this account, if one did. Set by the
+    /// server; never sent back.
+    var assignedBy: String?
+    /// The trainer's routine it was copied from, when assigned. Set by the
+    /// server; never sent back.
+    var sourceRoutineId: String?
+
     /// Rough length: about a minute per set (work plus setup), the planned
     /// rest, and five minutes to warm up and move between stations. In the
     /// paired rounds of a superset only B's rest counts.
@@ -386,6 +393,8 @@ struct Routine: Hashable, Identifiable {
             "items": items.map { $0.toJSON() },
         ]
         if let editedAt { j["editedAt"] = ISODate.string(editedAt) }
+        if let assignedBy { j["assignedBy"] = assignedBy }
+        if let sourceRoutineId { j["sourceRoutineId"] = sourceRoutineId }
         return j
     }
 
@@ -403,6 +412,8 @@ struct Routine: Hashable, Identifiable {
             try RoutineItem(json: try require($0 as? JSON, "item"))
         }
         editedAt = ISODate.parse(j["editedAt"])
+        assignedBy = jsonString(j["assignedBy"])
+        sourceRoutineId = jsonString(j["sourceRoutineId"])
     }
 }
 
@@ -518,6 +529,10 @@ struct WorkoutSession: Hashable, Identifiable {
     /// later one wins.
     var editedAt: Date?
 
+    /// The trainer who recorded it for this account; nil when the user did.
+    /// Set by the server; never uploaded.
+    var recordedBy: String?
+
     var duration: TimeInterval { endedAt.timeIntervalSince(startedAt) }
 
     var volumeKg: Double { sets.reduce(0) { $0 + $1.volumeKg } }
@@ -583,6 +598,14 @@ struct WorkoutSession: Hashable, Identifiable {
             "sets": sets.map { $0.toJSON() },
         ]
         if let editedAt { j["editedAt"] = ISODate.string(editedAt) }
+        if let recordedBy { j["recordedBy"] = recordedBy }
+        return j
+    }
+
+    /// The session as POST /sessions takes it: without what the server sets.
+    var uploadJSON: JSON {
+        var j = toJSON()
+        j.removeValue(forKey: "recordedBy")
         return j
     }
 
@@ -605,6 +628,7 @@ struct WorkoutSession: Hashable, Identifiable {
         endedAt = try require(ISODate.parse(j["endedAt"]), "endedAt")
         plannedExercises = jsonInt(j["plannedExercises"]) ?? 0
         editedAt = ISODate.parse(j["editedAt"])
+        recordedBy = jsonString(j["recordedBy"])
         sets = try (try require(j["sets"] as? [Any], "sets")).map {
             try SetRecord(json: try require($0 as? JSON, "set"))
         }
@@ -615,19 +639,24 @@ struct UserProfile: Hashable {
     let id: String
     let name: String
     let email: String
+    /// Trains other people. Optional in the JSON: a profile cached by an
+    /// older version, or sent by an older API, has no such key.
+    let isTrainer: Bool
 
-    func toJSON() -> JSON { ["id": id, "name": name, "email": email] }
+    func toJSON() -> JSON { ["id": id, "name": name, "email": email, "isTrainer": isTrainer] }
 
-    init(id: String, name: String, email: String) {
+    init(id: String, name: String, email: String, isTrainer: Bool = false) {
         self.id = id
         self.name = name
         self.email = email
+        self.isTrainer = isTrainer
     }
 
     init(json j: JSON) throws {
         id = try require(jsonString(j["id"]), "id")
         name = try require(jsonString(j["name"]), "name")
         email = try require(jsonString(j["email"]), "email")
+        isTrainer = jsonBool(j["isTrainer"]) ?? false
     }
 }
 

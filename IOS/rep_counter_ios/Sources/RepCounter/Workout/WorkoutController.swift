@@ -214,13 +214,14 @@ final class WorkoutController {
         self.sensor = sensor
         self.settings = settings
         // Pairs that lost a member dissolve, so the filter goes first.
-        let kept = routine.items.indices.filter { repository.exercise(routine.items[$0].exerciseId) != nil }
+        let kept = routine.items.indices.filter { repository.catalog.exercise(routine.items[$0].exerciseId) != nil }
         let known = kept.map { routine.items[$0] }.normalizedSupersets()
-        var chosen = known.compactMap { repository.exercise($0.exerciseId) }
+        var chosen = known.compactMap { repository.catalog.exercise($0.exerciseId) }
         var weights: [Int: Double?] = [:]
         for (index, original) in kept.enumerated() {
             guard let id = choices[original], id != known[index].exerciseId,
-                  known[index].alternativeIds.contains(id), let picked = repository.exercise(id) else { continue }
+                  known[index].alternativeIds.contains(id),
+                  let picked = repository.catalog.exercise(id) else { continue }
             chosen[index] = picked
             weights[index] = .some(Self.alternativeWeight(picked, item: known[index], repository))
         }
@@ -826,7 +827,7 @@ final class WorkoutController {
         }
         guard routine.items.indices.contains(index) else { return nil }
         let taken = sequencer.partner(of: index).map { chosenExercises[$0].id }
-        let options = routine.items[index].optionIds.compactMap(repository.exercise)
+        let options = routine.items[index].optionIds.compactMap(repository.catalog.exercise)
             .filter { $0.id == currentId || $0.id != taken }
         guard options.count > 1 else { return nil }
         return (index, options, currentId)
@@ -872,7 +873,7 @@ final class WorkoutController {
         guard phase == .calibrating || phase == .transitioning else { return }
         let target = phase == .transitioning ? next?.exercise : exercise
         guard let target, target.load != nil, target.load != load else { return }
-        repository.setLoad(load, for: target.id)
+        repository.catalog.setLoad(load, for: target.id)
         let changed = target.withLoad(load)
         for i in chosenExercises.indices where chosenExercises[i].id == target.id {
             chosenExercises[i] = changed
@@ -906,7 +907,7 @@ final class WorkoutController {
             let item = recordItems[index]
             // An alternative may have been picked for the item since.
             let inUse = isFree ? exercise : chosenExercises[item]
-            guard let done = inUse.id == record.exerciseId ? inUse : repository.exercise(record.exerciseId)
+            guard let done = inUse.id == record.exerciseId ? inUse : repository.catalog.exercise(record.exerciseId)
             else { return nil }
             return Correctable(id: index, letter: letter(item), round: recordRounds[index], exercise: done, record: record)
         }

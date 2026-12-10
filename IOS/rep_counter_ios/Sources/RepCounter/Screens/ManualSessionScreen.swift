@@ -6,7 +6,9 @@
 import SwiftUI
 
 struct ManualSessionScreen: View {
+    let route: Route
     @Environment(GymRepository.self) private var repo
+    @Environment(CatalogStore.self) private var catalog
     @Environment(\.colors) private var c
 
     /// Nil is a free workout.
@@ -185,7 +187,7 @@ struct ManualSessionScreen: View {
                         .padding(.bottom, 8)
                     ListCard {
                         ForEach(exerciseIds, id: \.self) { id in
-                            let name = repo.exercise(id)?.name ?? id
+                            let name = catalog.exercise(id)?.name ?? id
                             SummaryExerciseRow(name: name, sets: sets.filter { $0.exerciseId == id },
                                                last: false, onTap: { edit(id, name) })
                         }
@@ -211,6 +213,6 @@ struct ManualSessionScreen: View {
                 .background(c.bg.ignoresSafeArea(edges: .bottom))
         }
         // The swipe would drop what was entered; the back arrow asks first.
-        .blocksBack(.manualSession, !sets.isEmpty)
+        .blocksBack(route, !sets.isEmpty)
     }
 }

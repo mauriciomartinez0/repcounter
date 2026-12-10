@@ -1,17 +1,18 @@
 import SwiftUI
 
 struct SettingsScreen: View {
-    @Environment(GymRepository.self) private var repo
+    @Environment(RepositoryHub.self) private var repositories
     @Environment(AuthController.self) private var auth
     @Environment(SettingsController.self) private var settings
     @Environment(SensorService.self) private var sensor
     @Environment(\.colors) private var c
 
-    /// Tries to upload pending changes first; if some cannot go up, asks
-    /// before deleting them along with this phone's copy of the account.
+    /// Tries to upload pending changes first (the clients' too, for a
+    /// trainer); if some cannot go up, asks before deleting them along with
+    /// this phone's copy of the account.
     private func signOut() async {
-        if repo.pendingChanges > 0 { await repo.sync() }
-        let pending = repo.pendingChanges
+        if repositories.pendingChanges > 0 { await repositories.syncAll() }
+        let pending = repositories.pendingChanges
         if pending > 0 {
             let ok = await confirm(
                 title: "¿Cerrar sesión sin subir todo?",
@@ -24,7 +25,7 @@ struct SettingsScreen: View {
             if !ok { return }
         }
         sensor.cancel()
-        repo.discardUserData()
+        repositories.discardUserData()
         // The app returns to the login screen on its own when the session ends.
         await auth.signOut()
     }

@@ -3,20 +3,21 @@ import SwiftUI
 /// Rutinas · Ejercicios · Historial · Progreso, under a floating bar.
 struct HomeShell: View {
     @Bindable private var router = Router.shared
+    @Environment(AuthController.self) private var auth
 
     var body: some View {
         ZStack {
-            // All four stay alive, like an IndexedStack, so each keeps its
+            // All of them stay alive, like an IndexedStack, so each keeps its
             // scroll position and filters.
-            tab(0) { RoutinesTab() }
-            tab(1) { CatalogTab() }
-            tab(2) { HistoryTab() }
-            tab(3) { ProgressTab() }
+            tab(.routines) { RoutinesTab() }
+            tab(.exercises) { CatalogTab() }
+            tab(.history) { HistoryTab() }
+            tab(.progress) { ProgressTab() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay {
             GeometryReader { geo in
-                FloatingTabBar(selected: $router.homeTab)
+                FloatingTabBar(tabs: HomeTab.visible(for: auth.user), selected: $router.homeTab)
                     // 24 from the edge of the screen, a little into the home
                     // indicator's area; 12 on phones without one.
                     .padding(.bottom, geo.safeAreaInsets.bottom > 0 ? -10 : 12)
@@ -26,8 +27,8 @@ struct HomeShell: View {
         }
     }
 
-    private func tab(_ index: Int, @ViewBuilder content: () -> some View) -> some View {
-        let on = router.homeTab == index
+    private func tab(_ id: HomeTab, @ViewBuilder content: () -> some View) -> some View {
+        let on = router.homeTab == id
         return content()
             .opacity(on ? 1 : 0)
             .allowsHitTesting(on)
@@ -38,20 +39,17 @@ struct HomeShell: View {
 /// Glass capsule (Liquid Glass from iOS 26, blur before that); opaque with
 /// Reduce Transparency or more contrast.
 private struct FloatingTabBar: View {
-    @Binding var selected: Int
+    let tabs: [HomeTab]
+    @Binding var selected: HomeTab
     @Environment(\.colors) private var c
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var selection
 
-    private static let items: [(label: String, icon: AppIconKind)] = [
-        ("Rutinas", .list), ("Ejercicios", .dumbbellFill), ("Historial", .history), ("Progreso", .trend),
-    ]
-
     var body: some View {
         HStack(spacing: 0) {
-            ForEach(0..<Self.items.count, id: \.self) { item($0) }
+            ForEach(tabs, id: \.self) { item($0) }
         }
         .padding(4)
         .frame(maxWidth: 420)
@@ -64,13 +62,13 @@ private struct FloatingTabBar: View {
         .accessibilityAddTraits(.isTabBar)
     }
 
-    private func item(_ index: Int) -> some View {
-        let on = index == selected
+    private func item(_ tab: HomeTab) -> some View {
+        let on = tab == selected
         let ink = on && c.tintsSelection ? c.selectInk : c.ink
-        return Pressable(action: { selected = index }) {
+        return Pressable(action: { selected = tab }) {
             VStack(spacing: 2) {
-                AppIcon(Self.items[index].icon, color: ink, strokeWidth: on ? 2.4 : 1.75)
-                Text(Self.items[index].label)
+                AppIcon(tab.icon, color: ink, strokeWidth: on ? 2.4 : 1.75)
+                Text(tab.label)
                     .font(.text(11, .semibold))
                     .foregroundStyle(ink)
                     .lineLimit(1)

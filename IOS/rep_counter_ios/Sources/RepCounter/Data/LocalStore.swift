@@ -25,6 +25,15 @@ final class FileLocalStore {
         try? data.write(to: url, atomically: true, encoding: .utf8)
     }
 
+    /// Names of the folders directly under `prefix`.
+    func folders(_ prefix: String) -> [String] {
+        let items = (try? FileManager.default.contentsOfDirectory(
+            at: file(prefix), includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        return items
+            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+            .map(\.lastPathComponent)
+    }
+
     /// Deletes every document under `prefix`.
     func deleteAll(_ prefix: String) {
         try? FileManager.default.removeItem(at: file(prefix))

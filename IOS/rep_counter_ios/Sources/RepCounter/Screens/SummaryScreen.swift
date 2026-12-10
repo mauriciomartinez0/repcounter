@@ -17,6 +17,7 @@ struct SummaryScreen: View {
     @State private var session: WorkoutSession
 
     @Environment(GymRepository.self) private var repo
+    @Environment(CatalogStore.self) private var catalog
     @Environment(\.colors) private var c
 
     init(session: WorkoutSession, justFinished: Bool, route: Route) {
@@ -204,7 +205,7 @@ struct SummaryScreen: View {
                     if !exerciseIds.isEmpty {
                         ListCard {
                             ForEach(Array(exerciseIds.enumerated()), id: \.element) { i, id in
-                                let name = repo.exercise(id)?.name ?? id
+                                let name = catalog.exercise(id)?.name ?? id
                                 SummaryExerciseRow(
                                     name: name,
                                     sets: session.sets.filter { $0.exerciseId == id },
@@ -417,10 +418,13 @@ func pickSessionToMerge(_ candidates: [WorkoutSession]) async -> WorkoutSession?
     }
 }
 
+// Sheets are shown by OverlayHost, at the root, so their environment has the
+// user's own repository even over a client's screen: this one only reads the
+// catalog, and the candidates come from the screen's repository.
 private struct MergePickerSheet: View {
     let candidates: [WorkoutSession]
     let finish: (WorkoutSession?) -> Void
-    @Environment(GymRepository.self) private var repo
+    @Environment(CatalogStore.self) private var catalog
     @Environment(\.colors) private var c
 
     var body: some View {
@@ -441,7 +445,7 @@ private struct MergePickerSheet: View {
     private var list: some View {
         VStack(spacing: 0) {
             ForEach(candidates) { s in
-                let names = s.exerciseIds.compactMap { repo.exercise($0)?.name }
+                let names = s.exerciseIds.compactMap { catalog.exercise($0)?.name }
                 let when = "\(formatDay(s.startedAt)) · \(formatTime(s.startedAt))"
                 let count = "\(s.exerciseIds.count) \(plural(s.exerciseIds.count, "ejercicio", "ejercicios")) · "
                     + "\(s.sets.count) \(plural(s.sets.count, "serie", "series"))"
