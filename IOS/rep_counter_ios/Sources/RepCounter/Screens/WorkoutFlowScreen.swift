@@ -11,16 +11,19 @@ func startWorkout(_ spec: WorkoutSpec, sensor: SensorService) {
 }
 
 /// Starts a routine, asking first which alternatives to do today if it has any.
+/// The workout is recorded in `repo`'s account (a trainer's client, or the
+/// user's own).
 @MainActor
 func startRoutine(_ routine: Routine, repo: GymRepository, sensor: SensorService) {
     let items = routine.items
+    let catalog = repo.catalog
     // As in the workout: items the catalog lacks are not done.
     let rows = items.indices.compactMap { i -> StartRow? in
-        guard repo.exercise(items[i].exerciseId) != nil else { return nil }
-        let options = items[i].optionIds.compactMap(repo.exercise)
+        guard catalog.exercise(items[i].exerciseId) != nil else { return nil }
+        let options = items[i].optionIds.compactMap(catalog.exercise)
         return options.count > 1 ? StartRow(id: i, options: options, partner: items.partner(of: i)) : nil
     }
-    var spec = WorkoutSpec(kind: .routine(routine))
+    var spec = WorkoutSpec(kind: .routine(routine), client: repo.client)
     guard !rows.isEmpty else { return startWorkout(spec, sensor: sensor) }
     Task {
         let choices: [Int: String]? = await OverlayCenter.shared.sheet { finish in
@@ -123,7 +126,7 @@ struct WorkoutFlowScreen: View {
             return
         }
         tick()
-        Router.shared.replaceTop(with: .summary(session, justFinished: true))
+        Router.shared.replaceTop(with: .summary(session, justFinished: true, client: spec.client))
     }
 
     private func askToEnd() {

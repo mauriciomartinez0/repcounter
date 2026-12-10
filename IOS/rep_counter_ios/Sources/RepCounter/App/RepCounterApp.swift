@@ -34,28 +34,32 @@ enum AppConfig {
 @MainActor
 final class AppServices {
     let api: ApiClient
-    let repository: GymRepository
+    let catalog: CatalogStore
+    /// The user's repository and, for a trainer, the clients'.
+    let repositories: RepositoryHub
     let auth: AuthController
     let settings: SettingsController
     let sensor: SensorService
 
     init(baseUrl: String) {
         api = ApiClient(baseUrl: baseUrl, tokens: KeychainTokenStore())
-        repository = GymRepository(api: api, store: FileLocalStore())
+        let store = FileLocalStore()
+        catalog = CatalogStore(api: api, store: store)
+        repositories = RepositoryHub(api: api, store: store, catalog: catalog)
         auth = AuthController(api: api)
         settings = SettingsController()
         sensor = SensorService(simulated: AppConfig.simulateSensor)
     }
 
     func load() {
-        repository.load()
+        catalog.load()
         auth.load()
         settings.load()
-        // The repository follows the signed-in user: their data loads on sign
+        // The repositories follow the signed-in user: their data loads on sign
         // in, and on sign out or an expired session nothing of theirs stays on
         // screen.
-        repository.switchUser(auth.user?.id)
-        auth.onUserChanged = { [weak self] id in self?.repository.switchUser(id) }
+        repositories.switchUser(auth.user?.id)
+        auth.onUserChanged = { [weak self] id in self?.repositories.switchUser(id) }
     }
 }
 
@@ -135,7 +139,11 @@ struct RootView: View {
             OverlayHost()
         }
         .environment(\.colors, colors)
-        .environment(services.repository)
+        // The user's own repository. Screens of a client's data get that
+        // client's instead (see RouteScreen).
+        .environment(services.repositories.me)
+        .environment(services.repositories)
+        .environment(services.catalog)
         .environment(services.auth)
         .environment(services.settings)
         .environment(services.sensor)
@@ -152,7 +160,7 @@ struct RootView: View {
             // from another phone, or uploads that waited for signal.
             if phase == .active && old == .background && services.auth.signedIn {
                 Task {
-                    await services.repository.sync()
+                    await services.repositories.syncAll()
                     await services.auth.refreshProfile()
                 }
             }
@@ -172,25 +180,33 @@ struct RootView: View {
 
 struct RouteScreen: View {
     let route: Route
+    @Environment(RepositoryHub.self) private var repositories
 
     var body: some View {
+        // A screen about a client's data reads and writes that client's
+        // repository; the rest, the user's own.
+        destination.environment(repositories.repository(for: route.client))
+    }
+
+    @ViewBuilder
+    private var destination: some View {
         switch route {
         case .register: RegisterScreen()
         case .connection(let then): ConnectionScreen(popOnConnect: true, then: then)
         case .settings: SettingsScreen()
-        case .routineDetail(let id): RoutineDetailScreen(routineId: id)
-        case .routineEditor(let routine): RoutineEditorScreen(routine: routine, route: route)
+        case .routineDetail(let id, _): RoutineDetailScreen(routineId: id)
+        case .routineEditor(let routine, _): RoutineEditorScreen(routine: routine, route: route)
         case .routineLibrary: RoutineLibraryScreen()
         case .libraryProgram(let id): LibraryProgramScreen(programId: id)
-        case .exerciseDetail(let exercise, let options):
+        case .exerciseDetail(let exercise, let options, _):
             ExerciseDetailScreen(exercise: exercise, options: options)
         case .picker(let request): ExercisePickerScreen(request: request)
         case .workout(let spec): WorkoutFlowScreen(spec: spec, route: route)
-        case .summary(let session, let justFinished):
+        case .summary(let session, let justFinished, _):
             SummaryScreen(session: session, justFinished: justFinished, route: route)
-        case .manualSession: ManualSessionScreen()
-        case .progress(let exercise): ProgressScreen(exercise: exercise)
-        case .routineProgress(let id): RoutineProgressScreen(routineId: id)
+        case .manualSession: ManualSessionScreen(route: route)
+        case .progress(let exercise, _): ProgressScreen(exercise: exercise)
+        case .routineProgress(let id, _): RoutineProgressScreen(routineId: id)
         case .devPanel: DevPanelScreen()
         case .devCapture(let id): DevCaptureScreen(captureId: id)
         }

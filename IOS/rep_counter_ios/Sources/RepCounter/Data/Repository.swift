@@ -11,6 +11,12 @@
 // The API makes retries safe: ids are generated here and uploading the same
 // session twice stores it once. So a change only leaves the outbox when the
 // server confirmed it or refused it for good.
+//
+// A repository belongs to an owner: the signed-in user (`.me`), or one of a
+// trainer's clients (`.client`), whose data the trainer reads and writes
+// through /trainer/clients/{id}. A client's copy lives inside the trainer's
+// folder, and its sync skips the catalog (CatalogStore, shared) and
+// favorites (clients have none through the trainer).
 
 import Foundation
 import Observation
@@ -46,27 +52,39 @@ private final class Op {
 /// Thrown when the user changed mid-sync; the rest of that sync is dropped.
 private struct UserChanged: Error {}
 
+/// A trainer's client, as screens and routes carry it. Two refs are the same
+/// client when the ids match, whatever name each one has.
+struct ClientRef: Hashable {
+    let id: String
+    let name: String
+
+    static func == (a: ClientRef, b: ClientRef) -> Bool { a.id == b.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+}
+
+/// Whose data a repository holds.
+enum RepositoryOwner: Equatable {
+    /// The signed-in user.
+    case me
+    /// A client of the signed-in trainer.
+    case client(ClientRef)
+}
+
 @MainActor
 @Observable
 final class GymRepository {
     private static let batchSize = 50
-    private static let catalogFile = "catalog.json"
 
     @ObservationIgnored let api: ApiClient
     @ObservationIgnored let store: FileLocalStore
+    /// The exercise catalog, shared by every repository.
+    @ObservationIgnored let catalog: CatalogStore
+    @ObservationIgnored let owner: RepositoryOwner
     @ObservationIgnored var debounce: Duration = .milliseconds(800)
     @ObservationIgnored var retryEvery: Duration = .seconds(30)
 
+    /// The signed-in user. For a client's repository, the trainer.
     private var userId: String?
-    /// The catalog with the load chosen on this phone applied (see
-    /// `setLoad`). Everything reads this one.
-    private(set) var exercises: [Exercise] = seedExercises
-    /// The catalog as the server sends it.
-    @ObservationIgnored private var catalog: [Exercise] = seedExercises
-    /// Stack or plates per exercise id, where the gym differs from the
-    /// catalog. Kept on the phone: it is about the gym, not the account.
-    @ObservationIgnored private var loads: [String: MachineLoad] = GymRepository.readLoads()
-    @ObservationIgnored private var catalogEtag: String?
     private(set) var routines: [Routine] = []
     /// Newest first.
     private(set) var sessions: [WorkoutSession] = []
@@ -87,15 +105,39 @@ final class GymRepository {
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
     @ObservationIgnored private var retryTask: Task<Void, Never>?
 
-    init(api: ApiClient, store: FileLocalStore) {
+    init(api: ApiClient, store: FileLocalStore, catalog: CatalogStore, owner: RepositoryOwner = .me) {
         self.api = api
         self.store = store
-        setCatalog(seedExercises)
+        self.catalog = catalog
+        self.owner = owner
+    }
+
+    /// The client whose data this is; nil for the signed-in user's own.
+    var client: ClientRef? {
+        if case .client(let ref) = owner { return ref }
+        return nil
+    }
+
+    /// The API path of an own-data route for this owner.
+    private func path(_ route: String) -> String {
+        switch owner {
+        case .me: route
+        case .client(let ref): "/trainer/clients/\(ref.id)\(route)"
+        }
     }
 
     // MARK: - Local copy
 
-    private func file(_ name: String) -> String { "users/\(userId ?? "")/\(name).json" }
+    /// Folder of this owner's copy: the user's, or the client's inside the
+    /// trainer's (so signing out deletes both).
+    private var folder: String {
+        switch owner {
+        case .me: "users/\(userId ?? "")"
+        case .client(let ref): "users/\(userId ?? "")/clients/\(ref.id)"
+        }
+    }
+
+    private func file(_ name: String) -> String { "\(folder)/\(name).json" }
 
     private func readJSON(_ name: String) -> Any? {
         guard let raw = store.read(name), let data = raw.data(using: .utf8) else { return nil }
@@ -108,19 +150,6 @@ final class GymRepository {
               let text = String(data: data, encoding: .utf8)
         else { return }
         store.write(name, text)
-    }
-
-    func load() {
-        // Catalog shared by all users. Until the first download, the copy that
-        // ships with the app.
-        if let catalog = readJSON(Self.catalogFile) as? JSON,
-           let list = catalog["exercises"] as? [Any] {
-            let parsed = list.compactMap { ($0 as? JSON).flatMap { try? Exercise(json: $0) } }
-            if !parsed.isEmpty {
-                catalogEtag = jsonString(catalog["etag"])
-                setCatalog(parsed)
-            }
-        }
     }
 
     /// Loads the data of `userId` (nil when signed out).
@@ -160,9 +189,10 @@ final class GymRepository {
     /// Deletes this phone's copy of the current user's data, pending changes
     /// included. Used when signing out.
     func discardUserData() {
-        guard let userId else { return }
+        guard userId != nil else { return }
+        let folder = self.folder
         switchUser(nil)
-        store.deleteAll("users/\(userId)")
+        store.deleteAll(folder)
     }
 
     private func saveRoutines() { writeJSON(file("routines"), routines.map { $0.toJSON() }) }
@@ -179,37 +209,15 @@ final class GymRepository {
 
     // MARK: - Derived data
 
-    func exercise(_ id: String) -> Exercise? { exercises.first { $0.id == id } }
-
-    // MARK: - Machine load
-
-    private static let kLoads = "settings.machineLoad"
-
-    private static func readLoads() -> [String: MachineLoad] {
-        let raw = UserDefaults.standard.dictionary(forKey: kLoads) as? [String: String] ?? [:]
-        return raw.compactMapValues(MachineLoad.init(rawValue:))
-    }
-
-    private func setCatalog(_ list: [Exercise]) {
-        catalog = list
-        exercises = list.map { e in loads[e.id].map(e.withLoad) ?? e }
-    }
-
-    /// Says how the machine of this exercise is loaded in the user's gym.
-    /// Choosing what the catalog already says clears the change.
-    func setLoad(_ load: MachineLoad, for exerciseId: String) {
-        guard let original = catalog.first(where: { $0.id == exerciseId }), original.canChooseLoad else { return }
-        loads[exerciseId] = load == original.load ? nil : load
-        UserDefaults.standard.set(loads.mapValues(\.rawValue), forKey: Self.kLoads)
-        setCatalog(catalog)
-    }
-
     func routine(_ id: String) -> Routine? { routines.first { $0.id == id } }
 
     func duplicateRoutine(_ id: String) -> Routine {
         var copy = routine(id)!
         copy.id = ""
         copy.name = "\(copy.name) (copia)"
+        // The copy belongs to whoever duplicated it, not to a trainer.
+        copy.assignedBy = nil
+        copy.sourceRoutineId = nil
         return saveRoutine(copy)
     }
 
@@ -222,10 +230,10 @@ final class GymRepository {
                 if ids.count >= limit { break outer }
             }
         }
-        return ids.compactMap(exercise)
+        return ids.compactMap(catalog.exercise)
     }
 
-    var favoriteExercises: [Exercise] { exercises.filter { favoriteIds.contains($0.id) } }
+    var favoriteExercises: [Exercise] { catalog.exercises.filter { favoriteIds.contains($0.id) } }
 
     /// Weight used the last time this exercise was done.
     func lastWeight(_ exerciseId: String) -> Double? {
@@ -254,7 +262,7 @@ final class GymRepository {
                 ids.append(set.exerciseId)
             }
         }
-        return ids.compactMap(exercise)
+        return ids.compactMap(catalog.exercise)
     }
 
     /// Every session that included `exerciseId`, oldest first, paired with its
@@ -296,6 +304,11 @@ final class GymRepository {
         var saved = routine
         if saved.id.isEmpty { saved.id = newId() }
         saved.editedAt = Date()
+        // Set by the server: the editor builds the routine anew without them.
+        if let old = self.routine(saved.id) {
+            saved.assignedBy = saved.assignedBy ?? old.assignedBy
+            saved.sourceRoutineId = saved.sourceRoutineId ?? old.sourceRoutineId
+        }
         replaceRoutine(saved)
         let id = saved.id
         enqueue(Op("putRoutine", id), replaces: { $0.type == "putRoutine" && $0.id == id })
@@ -415,7 +428,8 @@ final class GymRepository {
     }
 
     func toggleFavorite(_ exerciseId: String) {
-        guard userId != nil else { return }
+        // A trainer cannot change a client's favorites.
+        guard userId != nil, owner == .me else { return }
         let on = !favoriteIds.contains(exerciseId)
         if on { favoriteIds.insert(exerciseId) } else { favoriteIds.remove(exerciseId) }
         enqueue(Op("favorite", exerciseId, on: on), replaces: { $0.type == "favorite" && $0.id == exerciseId })
@@ -466,15 +480,17 @@ final class GymRepository {
         }
 
         do {
-            try await pullCatalog()
-            try check()
+            if owner == .me {
+                try await catalog.pull()
+                try check()
+            }
             try await pushRoutines(check)
             try await pushSessions(check)
             try await pushSessionChanges(check)
-            try await pushFavorites(check)
+            if owner == .me { try await pushFavorites(check) }
             try await pullRoutines(check)
             try await pullSessions(check)
-            try await pullFavorites(check)
+            if owner == .me { try await pullFavorites(check) }
             syncStatus = .idle
             lastSyncedAt = Date()
             saveCursors()
@@ -508,19 +524,6 @@ final class GymRepository {
         }
     }
 
-    private func pullCatalog() async throws {
-        var headers: [String: String] = [:]
-        if let catalogEtag { headers["If-None-Match"] = "\"\(catalogEtag)\"" }
-        let response = try await api.get("/exercises", headers: headers, auth: false)
-        if response.status == 304 { return }
-        let body = try require(response.body as? JSON, "catalog")
-        let list = try require(body["exercises"] as? [Any], "exercises")
-        let parsed = try list.map { try Exercise(json: try require($0 as? JSON, "exercise")) }
-        catalogEtag = jsonString(body["version"])
-        setCatalog(parsed)
-        writeJSON(Self.catalogFile, ["etag": orNull(catalogEtag), "exercises": list])
-    }
-
     /// Takes `op` out of the queue and saves the queue right away, so a crash
     /// after a confirmed upload does not resend it (harmless, but wasteful).
     private func done(_ op: Op) {
@@ -533,7 +536,7 @@ final class GymRepository {
             try check()
             if op.type == "deleteRoutine" {
                 do {
-                    _ = try await api.delete("/routines/\(op.id)")
+                    _ = try await api.delete(path("/routines/\(op.id)"))
                 } catch let error as ApiError where error.isPermanent {
                     // Already gone or refused for good: nothing to retry.
                 }
@@ -546,7 +549,7 @@ final class GymRepository {
                 continue
             }
             do {
-                let response = try await api.put("/routines/\(op.id)", body: [
+                let response = try await api.put(path("/routines/\(op.id)"), body: [
                     "name": local.name,
                     "items": local.items.map { $0.toJSON() },
                     "editedAt": ISODate.string(local.editedAt ?? Date()),
@@ -591,8 +594,8 @@ final class GymRepository {
             let sendable = chunk.filter { byId[$0.id] != nil }
             for op in chunk where byId[op.id] == nil { done(op) }
             if sendable.isEmpty { continue }
-            let response = try await api.post("/sessions/batch", body: [
-                "sessions": sendable.map { byId[$0.id]!.toJSON() },
+            let response = try await api.post(path("/sessions/batch"), body: [
+                "sessions": sendable.map { byId[$0.id]!.uploadJSON },
             ] as JSON)
             try check()
             let results = (response.body as? JSON)?["results"] as? [Any] ?? []
@@ -616,7 +619,7 @@ final class GymRepository {
             try check()
             if op.type == "deleteSession" {
                 do {
-                    _ = try await api.delete("/sessions/\(op.id)")
+                    _ = try await api.delete(path("/sessions/\(op.id)"))
                 } catch let error as ApiError where error.isPermanent {
                     // Already gone: nothing to retry.
                 }
@@ -629,7 +632,7 @@ final class GymRepository {
                 continue
             }
             do {
-                let response = try await api.put("/sessions/\(op.id)", body: [
+                let response = try await api.put(path("/sessions/\(op.id)"), body: [
                     "sets": local.sets.map { $0.toJSON() },
                     "editedAt": ISODate.string(local.editedAt ?? Date()),
                     "startedAt": ISODate.string(local.startedAt),
@@ -697,7 +700,7 @@ final class GymRepository {
     private func pullRoutines(_ check: () throws -> Void) async throws {
         var query: [String: String] = [:]
         if let routinesCursor { query["since"] = routinesCursor }
-        let response = try await api.get("/routines", query: query)
+        let response = try await api.get(path("/routines"), query: query)
         try check()
         let body = try require(response.body as? JSON, "routines")
         let incoming = (body["routines"] as? [Any] ?? []).compactMap { $0 as? JSON }
@@ -743,7 +746,7 @@ final class GymRepository {
         var since = sessionsCursor ?? "1970-01-01T00:00:00Z"
         var changed = false
         while true {
-            let response = try await api.get("/sessions/sync", query: ["since": since])
+            let response = try await api.get(path("/sessions/sync"), query: ["since": since])
             try check()
             let body = try require(response.body as? JSON, "sessions")
             var incoming: [WorkoutSession] = []

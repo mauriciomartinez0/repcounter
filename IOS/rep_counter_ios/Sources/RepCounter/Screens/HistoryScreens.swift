@@ -3,10 +3,11 @@ import SwiftUI
 /// A session inside a ListCard.
 struct SessionRow: View {
     let session: WorkoutSession
+    @Environment(GymRepository.self) private var repo
     @Environment(\.colors) private var c
 
     var body: some View {
-        Pressable(action: { Router.shared.push(.summary(session, justFinished: false)) },
+        Pressable(action: { Router.shared.push(.summary(session, justFinished: false, client: repo.client)) },
                   label: "\(session.title), \(formatDay(session.startedAt)), "
                       + "\(wholeMinutes(session.duration)) minutos, \(formatNumber(session.volumeKg)) kg. "
                       + "Abrir para ver y editar.") {
@@ -102,7 +103,7 @@ struct HistoryTab: View {
                     // For a workout the sensor did not record.
                     ListCard {
                         ListRow("Agregar sesión sin sensor", icon: .plus, chevron: true,
-                                action: { Router.shared.push(.manualSession) })
+                                action: { Router.shared.push(.manualSession(client: repo.client)) })
                     }
                     ForEach(SessionGroup.group(repo.sessions)) { group in
                         SectionTitle(group.title)
@@ -139,7 +140,9 @@ struct ProgressTab: View {
                         ListCard {
                             ForEach(Array(routines.enumerated()), id: \.element.id) { i, r in
                                 if i > 0 { RowDivider() }
-                                ListRow(r.name, chevron: true, action: { Router.shared.push(.routineProgress(r.id)) })
+                                ListRow(r.name, chevron: true, action: {
+                                    Router.shared.push(.routineProgress(r.id, client: repo.client))
+                                })
                             }
                         }
                         .padding(.bottom, 28)
@@ -181,6 +184,7 @@ private struct WeightRow: View {
     let exercise: Exercise
     /// Oldest first.
     let weights: [Double]
+    @Environment(GymRepository.self) private var repo
     @Environment(\.colors) private var c
 
     var body: some View {
@@ -190,7 +194,7 @@ private struct WeightRow: View {
         let changeText = change.map { $0 == 0 ? "Igual que la sesión anterior" : formatSigned($0, decimals: 2) + " kg" }
             ?? "Primera sesión"
 
-        return Pressable(action: { Router.shared.push(.progress(exercise)) },
+        return Pressable(action: { Router.shared.push(.progress(exercise, client: repo.client)) },
                          label: "\(exercise.name), \(formatKg(latest)) kg. \(changeText). Abrir su progreso.") {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -546,6 +550,7 @@ private struct RoutineLists: View {
     private static let visibleSessions = 5
     let routineId: String
     @Environment(GymRepository.self) private var repo
+    @Environment(CatalogStore.self) private var catalog
     @Environment(\.colors) private var c
 
     var body: some View {
@@ -558,7 +563,7 @@ private struct RoutineLists: View {
             for id in session.exerciseIds where !exerciseIds.contains(id) { exerciseIds.append(id) }
         }
         let done = Set(all.flatMap(\.exerciseIds))
-        let exercises = exerciseIds.filter(done.contains).compactMap(repo.exercise)
+        let exercises = exerciseIds.filter(done.contains).compactMap(catalog.exercise)
 
         return VStack(alignment: .leading, spacing: 0) {
             if !exercises.isEmpty {
@@ -568,7 +573,8 @@ private struct RoutineLists: View {
                 ListCard {
                     ForEach(Array(exercises.enumerated()), id: \.element.id) { i, e in
                         if i > 0 { RowDivider() }
-                        ListRow(e.name, chevron: true, action: { Router.shared.push(.progress(e)) }) {
+                        ListRow(e.name, chevron: true,
+                                action: { Router.shared.push(.progress(e, client: repo.client)) }) {
                             if let kg = weights[e.id]?.last {
                                 Text("\(formatKg(kg)) kg")
                                     .font(.text(17))

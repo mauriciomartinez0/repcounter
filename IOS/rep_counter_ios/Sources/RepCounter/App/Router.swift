@@ -17,6 +17,8 @@ struct WorkoutSpec: Hashable {
     let kind: Kind
     /// Alternatives picked before starting: exercise id by the item's index.
     var choices: [Int: String] = [:]
+    /// The trainer's client the workout is recorded for; nil for the user.
+    var client: ClientRef? = nil
 }
 
 struct PickerRequest: Hashable {
@@ -31,24 +33,69 @@ enum Route: Hashable {
     /// on connect (and opens `then`, when given).
     case connection(then: WorkoutSpec?)
     case settings
-    case routineDetail(String)
-    case routineEditor(Routine?)
+    // `client`: whose data the screen shows and changes (see `Route.client`);
+    // nil for the user's own.
+    case routineDetail(String, client: ClientRef? = nil)
+    case routineEditor(Routine?, client: ClientRef? = nil)
     case routineLibrary
     /// A program of the library, by id.
     case libraryProgram(String)
     /// `options`: the exercise and its alternatives, when it comes from a
     /// routine item that has some.
-    case exerciseDetail(Exercise, options: [Exercise] = [])
+    case exerciseDetail(Exercise, options: [Exercise] = [], client: ClientRef? = nil)
     case picker(PickerRequest)
     case workout(WorkoutSpec)
-    case summary(WorkoutSession, justFinished: Bool)
+    case summary(WorkoutSession, justFinished: Bool, client: ClientRef? = nil)
     /// A session entered by hand, without the sensor.
-    case manualSession
-    case progress(Exercise)
+    case manualSession(client: ClientRef? = nil)
+    case progress(Exercise, client: ClientRef? = nil)
     /// Progress of a routine's sessions, by routine id.
-    case routineProgress(String)
+    case routineProgress(String, client: ClientRef? = nil)
     case devPanel
     case devCapture(String)
+
+    /// The trainer's client whose data this screen is about; nil when it is
+    /// the user's own. RouteScreen gives the screen that client's repository.
+    var client: ClientRef? {
+        switch self {
+        case .connection(let then): then?.client
+        case .workout(let spec): spec.client
+        case .routineDetail(_, let client), .routineEditor(_, let client), .exerciseDetail(_, _, let client),
+             .summary(_, _, let client), .manualSession(let client), .progress(_, let client),
+             .routineProgress(_, let client):
+            client
+        case .register, .settings, .routineLibrary, .libraryProgram, .picker, .devPanel, .devCapture:
+            nil
+        }
+    }
+}
+
+/// The tabs of the home screen, in the order they show.
+enum HomeTab: Hashable, CaseIterable {
+    case routines, exercises, history, progress
+
+    var label: String {
+        switch self {
+        case .routines: "Rutinas"
+        case .exercises: "Ejercicios"
+        case .history: "Historial"
+        case .progress: "Progreso"
+        }
+    }
+
+    var icon: AppIconKind {
+        switch self {
+        case .routines: .list
+        case .exercises: .dumbbellFill
+        case .history: .history
+        case .progress: .trend
+        }
+    }
+
+    /// The tabs `user` sees.
+    static func visible(for user: UserProfile?) -> [HomeTab] {
+        [.routines, .exercises, .history, .progress]
+    }
 }
 
 enum RootScreen { case loading, login, connection, home }
@@ -60,9 +107,8 @@ final class Router {
 
     var root: RootScreen = .loading
     var path: [Route] = []
-    /// Selected tab of the home screen: Rutinas · Ejercicios · Historial ·
-    /// Progreso.
-    var homeTab = 0
+    /// Selected tab of the home screen.
+    var homeTab = HomeTab.routines
     /// The lime counter is on screen: the status bar must be dark on it.
     var limeScreen = false
 
@@ -92,7 +138,7 @@ final class Router {
 
     func reset(to root: RootScreen) {
         path = []
-        homeTab = 0
+        homeTab = .routines
         self.root = root
     }
 

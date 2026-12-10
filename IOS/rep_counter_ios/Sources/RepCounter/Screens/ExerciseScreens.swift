@@ -133,6 +133,7 @@ struct ExerciseBrowser: View {
     let onOpen: (Exercise) -> Void
 
     @Environment(GymRepository.self) private var repo
+    @Environment(CatalogStore.self) private var catalog
     @Environment(\.colors) private var c
     @State private var query = ""
     @State private var equipment: Equipment?
@@ -240,7 +241,7 @@ struct ExerciseBrowser: View {
 
     var body: some View {
         let folded = Self.fold(query.trimmed)
-        let filtered = repo.exercises.filter {
+        let filtered = catalog.exercises.filter {
             $0.active && (equipment == nil || $0.equipment == equipment)
                 && (folded.isEmpty || Self.matches($0.name, folded))
         }
@@ -321,6 +322,7 @@ struct ExerciseDetailScreen: View {
     /// The exercise and its alternatives in the routine it was opened from.
     var options: [Exercise] = []
     @Environment(GymRepository.self) private var repo
+    @Environment(CatalogStore.self) private var catalog
     @Environment(SensorService.self) private var sensor
     @Environment(\.colors) private var c
     /// The alternative picked; nil means `exercise`.
@@ -340,11 +342,11 @@ struct ExerciseDetailScreen: View {
         }
     }
 
-    /// The exercise as the repository has it now, so a change of load
-    /// (stack or plates) shows up right away.
+    /// The exercise as the catalog has it now, so a change of load (stack or
+    /// plates) shows up right away.
     private var current: Exercise {
         let picked = options.first { $0.id == pickedId } ?? exercise
-        return repo.exercise(picked.id) ?? picked
+        return catalog.exercise(picked.id) ?? picked
     }
 
     private func pick(_ option: Exercise) {
@@ -374,10 +376,13 @@ struct ExerciseDetailScreen: View {
 
         VStack(spacing: 0) {
             BackHeader(actions: { EmptyView() }, trailing: {
-                RoundButton(favorite ? .star : .starOutline,
-                            label: favorite ? "Quitar de favoritos" : "Agregar a favoritos",
-                            background: c.raised) {
-                    repo.toggleFavorite(current.id)
+                // Favorites are the user's own, not a client's.
+                if repo.client == nil {
+                    RoundButton(favorite ? .star : .starOutline,
+                                label: favorite ? "Quitar de favoritos" : "Agregar a favoritos",
+                                background: c.raised) {
+                        repo.toggleFavorite(current.id)
+                    }
                 }
             })
             VStack(alignment: .leading, spacing: 2) {
@@ -420,7 +425,7 @@ struct ExerciseDetailScreen: View {
             // A fresh scroll position for each tab and exercise.
             .id("\(current.id) \(tab.label)")
             PrimaryButton("Empezar", height: 56, fontSize: 17) {
-                startWorkout(WorkoutSpec(kind: .free(current, weightKg: weight)), sensor: sensor)
+                startWorkout(WorkoutSpec(kind: .free(current, weightKg: weight), client: repo.client), sensor: sensor)
             }
             .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 12, trailing: kGutter))
         }
@@ -439,7 +444,7 @@ struct ExerciseDetailScreen: View {
         let tight = density == .tight
         return VStack(alignment: .leading, spacing: 0) {
             if let load = current.load {
-                MachineLoadPicker(load: load, noteSize: tight ? 12 : 13) { repo.setLoad($0, for: current.id) }
+                MachineLoadPicker(load: load, noteSize: tight ? 12 : 13) { catalog.setLoad($0, for: current.id) }
                     .padding(.top, tight ? 6 : 10)
             }
             HStack(spacing: 8) {
@@ -580,7 +585,7 @@ struct StackSideMountNote: View {
 /// were checked. With `single`, the first tap returns that exercise.
 struct ExercisePickerScreen: View {
     let request: PickerRequest
-    @Environment(GymRepository.self) private var repo
+    @Environment(CatalogStore.self) private var catalog
     @Environment(\.colors) private var c
     @State private var order: [String] = []
 
@@ -608,7 +613,7 @@ struct ExercisePickerScreen: View {
                                           : "Agregar \(n) \(n == 1 ? "ejercicio" : "ejercicios")",
                                       height: 56, fontSize: 17,
                                       action: n == 0 ? nil : {
-                                          Router.shared.finishPicker(request, order.compactMap(repo.exercise))
+                                          Router.shared.finishPicker(request, order.compactMap(catalog.exercise))
                                       })
                             .padding(EdgeInsets(top: 12, leading: kGutter, bottom: 12, trailing: kGutter))
                             .background(c.bg.opacity(0.94))

@@ -32,17 +32,18 @@ struct RoutineLibraryScreen: View {
 struct LibraryProgramScreen: View {
     let programId: String
     @Environment(GymRepository.self) private var repo
+    @Environment(CatalogStore.self) private var catalog
     @Environment(\.colors) private var c
 
     private var program: RoutineProgram? { routineLibrary.first { $0.id == programId } }
 
     private func add(_ days: [ProgramDay], of program: RoutineProgram) {
-        let known = { (id: String) in repo.exercise(id)?.active == true }
+        let known = { (id: String) in catalog.exercise(id)?.active == true }
         for day in days {
             repo.saveRoutine(program.routine(day, known: known))
         }
         Router.shared.popToFirst()
-        Router.shared.homeTab = 0
+        Router.shared.homeTab = .routines
         showMessage(days.count == 1
             ? "Rutina agregada a tus rutinas."
             : "\(days.count) rutinas agregadas a tus rutinas.")
@@ -87,11 +88,11 @@ private struct DayBlock: View {
     let program: RoutineProgram
     let day: ProgramDay
     let onAdd: () -> Void
-    @Environment(GymRepository.self) private var repo
+    @Environment(CatalogStore.self) private var catalog
     @Environment(\.colors) private var c
 
     var body: some View {
-        let routine = program.routine(day, known: { repo.exercise($0) != nil })
+        let routine = program.routine(day, known: { catalog.exercise($0) != nil })
         let positions = routinePositions(routine.items)
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
@@ -106,9 +107,9 @@ private struct DayBlock: View {
             }
             RoutinePlan(items: routine.items, dividerInset: 16) { i in
                 let item = routine.items[i]
-                let alternatives = item.alternativeIds.compactMap { repo.exercise($0)?.name }
+                let alternatives = item.alternativeIds.compactMap { catalog.exercise($0)?.name }
                 RoutinePlanRow(position: positions[i], showsNumber: false,
-                               name: repo.exercise(item.exerciseId)?.name ?? item.exerciseId,
+                               name: catalog.exercise(item.exerciseId)?.name ?? item.exerciseId,
                                line: "\(item.sets) × \(item.reps)"
                                    + routineRestText(item, letter: positions[i].letter),
                                alternatives: alternatives.isEmpty ? [] : [alternatives.joined(separator: ", ")])

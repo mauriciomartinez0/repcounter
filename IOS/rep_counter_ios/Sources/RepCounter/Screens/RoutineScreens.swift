@@ -221,10 +221,12 @@ struct RoutinesTab: View {
                 ListCard {
                     ForEach(repo.routines) { routine in
                         ListRow(routine.name, subtitle: routineSubtitle(routine), semibold: true, chevron: true,
-                                action: { Router.shared.push(.routineDetail(routine.id)) })
+                                action: { Router.shared.push(.routineDetail(routine.id, client: repo.client)) })
                         RowDivider()
                     }
-                    ListRow("Nueva rutina", icon: .plus, action: { Router.shared.push(.routineEditor(nil)) })
+                    ListRow("Nueva rutina", icon: .plus, action: {
+                        Router.shared.push(.routineEditor(nil, client: repo.client))
+                    })
                 }
                 SectionTitle("Más formas de entrenar")
                     .padding(.top, 32)
@@ -235,7 +237,7 @@ struct RoutinesTab: View {
                         .accessibilityLabel("Biblioteca de rutinas: programas para copiar")
                     RowDivider(inset: 52)
                     ListRow("Entrenamiento libre", subtitle: "Sin rutina. Eliges sobre la marcha.",
-                            icon: .dumbbell, chevron: true, action: { Router.shared.homeTab = 1 })
+                            icon: .dumbbell, chevron: true, action: { Router.shared.homeTab = .exercises })
                 }
             }
             .padding(EdgeInsets(top: 12, leading: kGutter, bottom: 16, trailing: kGutter))
@@ -328,6 +330,7 @@ private extension View {
 struct RoutineDetailScreen: View {
     let routineId: String
     @Environment(GymRepository.self) private var repo
+    @Environment(CatalogStore.self) private var catalog
     @Environment(SensorService.self) private var sensor
     @Environment(\.colors) private var c
 
@@ -342,20 +345,20 @@ struct RoutineDetailScreen: View {
                         ScreenTitle(routine.name, subtitle: routineSubtitle(routine))
                         HStack(spacing: 8) {
                             SecondaryButton("Editar", height: 44, fontSize: 15) {
-                                Router.shared.push(.routineEditor(routine))
+                                Router.shared.push(.routineEditor(routine, client: repo.client))
                             }
                             SecondaryButton("Duplicar", height: 44, fontSize: 15) {
                                 let copy = repo.duplicateRoutine(routine.id)
-                                Router.shared.replaceTop(with: .routineDetail(copy.id))
+                                Router.shared.replaceTop(with: .routineDetail(copy.id, client: repo.client))
                                 showMessage("Rutina duplicada.")
                             }
                             SecondaryButton("Progreso", height: 44, fontSize: 15) {
-                                Router.shared.push(.routineProgress(routine.id))
+                                Router.shared.push(.routineProgress(routine.id, client: repo.client))
                             }
                         }
                         SecondaryButton("Copiar como texto", height: 44, fontSize: 15, action: items.isEmpty ? nil : {
                             UIPasteboard.general.string = routineExportText(routine) { id in
-                                repo.exercise(id)?.name ?? "Ejercicio no disponible"
+                                catalog.exercise(id)?.name ?? "Ejercicio no disponible"
                             }
                             showMessage("Rutina copiada. Pégala donde quieras.")
                         })
@@ -383,10 +386,11 @@ struct RoutineDetailScreen: View {
     }
 
     private func row(_ item: RoutineItem, position: RoutinePosition) -> some View {
-        let exercise = repo.exercise(item.exerciseId)
-        let alternatives = item.alternativeIds.compactMap(repo.exercise)
+        let exercise = catalog.exercise(item.exerciseId)
+        let alternatives = item.alternativeIds.compactMap(catalog.exercise)
         return Pressable(action: exercise.map { e in {
-            Router.shared.push(.exerciseDetail(e, options: alternatives.isEmpty ? [] : [e] + alternatives))
+            Router.shared.push(.exerciseDetail(e, options: alternatives.isEmpty ? [] : [e] + alternatives,
+                                               client: repo.client))
         } }) {
             RoutinePlanRow(position: position, name: exercise?.name ?? "Ejercicio no disponible",
                            line: routineItemLine(item, letter: position.letter),
@@ -433,6 +437,7 @@ struct RoutineEditorScreen: View {
     }
 
     @Environment(GymRepository.self) private var repo
+    @Environment(CatalogStore.self) private var catalog
     @Environment(\.colors) private var c
     @State private var name = ""
     @State private var blocks: [Block] = []
@@ -618,7 +623,7 @@ struct RoutineEditorScreen: View {
             showMessage("Puedes poner hasta \(RoutineItem.maxAlternatives) alternativas.")
             return
         }
-        let mainName = repo.exercise(entry.item.exerciseId)?.name ?? "este ejercicio"
+        let mainName = catalog.exercise(entry.item.exerciseId)?.name ?? "este ejercicio"
         Router.shared.pickExercises(title: "Alternativas a \(mainName)") { picked in
             let partnerId = partnerExerciseId(of: key)
             let ids = picked.map(\.id).filter { $0 != entry.item.exerciseId && $0 != partnerId }
@@ -635,7 +640,7 @@ struct RoutineEditorScreen: View {
         }
     }
 
-    private func exerciseName(_ id: String) -> String { repo.exercise(id)?.name ?? id }
+    private func exerciseName(_ id: String) -> String { catalog.exercise(id)?.name ?? id }
 
     private func fields(_ entry: Entry, letter: String? = nil, handleLabel: String? = nil,
                         wideRest: String? = nil, pairName: String? = nil, onPair: (() -> Void)? = nil) -> some View {
@@ -724,8 +729,8 @@ struct RoutineEditorScreen: View {
 
     /// Where the sensor goes in A and in B, when both are known.
     private func placements(_ a: RoutineItem, _ b: RoutineItem) -> (SensorPlacement, SensorPlacement)? {
-        guard let from = repo.exercise(a.exerciseId)?.placement,
-              let to = repo.exercise(b.exerciseId)?.placement else { return nil }
+        guard let from = catalog.exercise(a.exerciseId)?.placement,
+              let to = catalog.exercise(b.exerciseId)?.placement else { return nil }
         return (from, to)
     }
 
