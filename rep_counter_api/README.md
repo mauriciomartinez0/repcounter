@@ -49,6 +49,7 @@ arrancar. Para cambiar el esquema se agrega un archivo nuevo
 | `favorites` | favoritos de cada usuario |
 | `routines`, `routine_items` | rutinas; las borradas quedan como "lápida" |
 | `workout_sessions`, `set_records` | historial; se corrige y se borra desde la app (las borradas quedan como "lápida"), cada serie con su curva (`trace`) |
+| `trainer_clients`, `trainer_invitations` | vínculos entrenador → cliente e invitaciones (solo el hash del código) |
 
 ## Catálogo de ejercicios
 
@@ -119,6 +120,54 @@ rutina desde una versión de la app que no lo conoce quita sus biseries.
 Las sesiones no cambian: guardan las series en el orden en que se hicieron
 (A1, B1, A2, B2).
 
+## Modo entrenador
+
+Un usuario puede ser entrenador, cliente o las dos cosas. Lo activa con
+`PATCH /me {"isTrainer": true}` (`isTrainer` viene en `/me` y en las
+respuestas de `/auth`). Desactivarlo termina sus vínculos y anula sus
+invitaciones pendientes.
+
+| Ruta | Quién | Qué hace |
+|---|---|---|
+| `POST /trainer/invitations` | entrenador | `{id, code, url, expiresAt}`: código de 8 caracteres, un solo uso, vence en 7 días; `url` = `repcounter://invite/{code}` |
+| `GET /trainer/invitations`, `DELETE /trainer/invitations/{id}` | entrenador | pendientes (sin el código, que solo se guarda como hash) y anular |
+| `GET /invitations/{code}` | cliente | `{trainer: {id, name}}` para confirmar |
+| `POST /invitations/{code}/accept` | cliente | crea el vínculo; repetirlo responde lo mismo |
+| `GET /trainer/clients?tz=` | entrenador | `[{id, name, linkedAt, lastSessionAt, sessionsThisWeek}]` (sin correo; la semana empieza el lunes en `tz`, por omisión UTC) |
+| `GET`, `DELETE /trainer/clients/{cid}` | entrenador | un cliente; terminar el vínculo |
+| `GET /me/trainers`, `DELETE /me/trainers/{tid}` | cliente | sus entrenadores; terminar el vínculo |
+
+Las invitaciones y su vista previa tienen límite de intentos por IP (20 cada
+15 minutos).
+
+**Actuar sobre un cliente:** las mismas rutas y formas que las propias, bajo
+`/trainer/clients/{cid}`: `routines` (`GET ?since=`, `GET/PUT/DELETE /{id}`),
+`sessions` (`POST`, `POST /batch`, `GET ?cursor=`, `GET /sync?since=`,
+`GET/PUT/DELETE /{id}`), `exercises/{id}/progress` y `exercise-summary`. Sin
+favoritos. Además, `POST .../routines/assign {templateId, newId}` copia una
+rutina del entrenador a la cuenta del cliente (201; con el mismo `newId`
+responde 200 con la misma copia).
+
+Reglas:
+
+- Sin vínculo activo, o si quien llama no es entrenador, todo
+  `/trainer/clients/{cid}/...` responde `404` (nunca `403`).
+- Las rutinas se **copian** a la cuenta del cliente: `assignedBy` = entrenador
+  y `sourceRoutineId` = plantilla. Las que el entrenador crea por estas rutas
+  quedan con `assignedBy` = él.
+- El entrenador ve todas las rutinas del cliente, pero solo edita o borra las
+  que asignó él: `403 routine_not_assigned_by_trainer`.
+- Mientras el vínculo siga activo, el cliente no puede editar ni borrar una
+  rutina con `assignedBy` de ese entrenador: `403 routine_managed_by_trainer`.
+  Sí puede duplicarla (es una rutina nueva). Al terminar el vínculo, sí.
+- Las sesiones que sube el entrenador quedan en la cuenta del cliente con
+  `recordedBy` = entrenador; reintentarlas no da `409`. El cliente puede
+  corregir o borrar cualquiera de sus sesiones; el entrenador, solo las que
+  grabó él (`403 session_not_recorded_by_trainer`).
+- Terminar el vínculo (cualquiera de los dos) corta el acceso al instante; los
+  datos se quedan en la cuenta del cliente con `assignedBy`/`recordedBy`.
+  Borrar la cuenta del entrenador los deja en `null`.
+
 ## Cuenta y tokens
 
 - `accessToken`: JWT de 15 minutos, en `Authorization: Bearer ...`.
@@ -137,8 +186,8 @@ Las sesiones no cambian: guardan las series en el orden en que se hicieron
   `/auth/google` responde 503.
 - **`JWT_SECRET`** propio y largo, fuera del repositorio. Sin `APP_ENV=dev`,
   la API no arranca si falta o tiene menos de 32 caracteres.
-- **Límite de intentos:** ya hay uno por IP en las rutas de cuenta
-  (`app/ratelimit.py`), en memoria. Si algún día corren varias instancias de la
+- **Límite de intentos:** ya hay uno por IP en las rutas de cuenta y en las de
+  invitaciones (`app/ratelimit.py`), en memoria. Si algún día corren varias instancias de la
   API, moverlo a Redis.
 - **HTTPS** delante (Caddy, Nginx o la plataforma donde se despliegue) y
   respaldos de PostgreSQL.
