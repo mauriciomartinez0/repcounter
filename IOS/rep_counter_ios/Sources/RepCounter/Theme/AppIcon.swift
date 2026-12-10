@@ -19,7 +19,7 @@ enum AppIconKind: Hashable {
     case back, forward, plus, minus, close, settings, dragHandle, check, play, pause
     case star, starOutline, arrowUp, arrowDown, edit
     case more, list, history, trend, book, moon, cloud, sensor, stack, swap, skip
-    case code, search, trash, calendar, share, warning, mapPin, link, stop
+    case code, search, trash, calendar, share, warning, mapPin, link, stop, people
     /// The solid-bar dumbbell of the Ejercicios tab.
     case dumbbellFill
     // Equipment type.
@@ -70,6 +70,8 @@ enum AppIconKind: Hashable {
         case .warning: [.path("M12 4.5l8.5 15h-17zM12 10v4"), .disc(12, 16.8, 1.1)]
         case .link: [.path("M10 14l4-4M9 9H7.5a3.5 3.5 0 0 0 0 7H9M15 9h1.5a3.5 3.5 0 0 1 0 7H15")]
         case .stop: [.circle(12, 12, 8.5), .path("M6 18L18 6")]
+        case .people:
+            [.circle(9, 8, 3.5), .path("M2.5 19.5c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M15.5 4.8a3.5 3.5 0 0 1 0 6.4M18 14c2 .8 3.5 2.8 3.5 5.5")]
         case .mapPin:
             [.path("M12 20.5c-4-4.3-6-7.5-6-10.5a6 6 0 0 1 12 0c0 3-2 6.2-6 10.5z"), .circle(12, 10, 2.2)]
         case .dumbbellFill: [.path("M3 10v4M6.5 7v10M17.5 7v10M21 10v4M6.5 12h11")]

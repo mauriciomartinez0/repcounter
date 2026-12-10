@@ -21,6 +21,12 @@ struct SessionRow: View {
                         .font(.text(13))
                         .foregroundStyle(c.ink2)
                         .lineLimit(1)
+                    if let recorder = recorderLabel(session, in: repo) {
+                        Text(recorder)
+                            .font(.text(12, .medium))
+                            .foregroundStyle(c.ink3)
+                            .lineLimit(1)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Text("\(formatNumber(session.volumeKg)) kg")
@@ -32,7 +38,8 @@ struct SessionRow: View {
                 AppIcon(.forward, size: 16, color: c.ink3, strokeWidth: 3)
             }
             .padding(.horizontal, 16)
-            .frame(height: 72)
+            .padding(.vertical, 8)
+            .frame(minHeight: 72)
         }
     }
 }
@@ -89,79 +96,108 @@ private struct SessionGroup: Identifiable {
 
 /// Every session, newest first, and a way to add one the sensor missed.
 struct HistoryTab: View {
-    @Environment(GymRepository.self) private var repo
-
     var body: some View {
         VStack(spacing: 0) {
             TabHeader(title: "Historial")
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if repo.sessions.isEmpty {
-                        NoteBox("Aquí aparecerán tus sesiones cuando termines la primera.")
-                            .padding(.bottom, 16)
-                    }
-                    // For a workout the sensor did not record.
-                    ListCard {
-                        ListRow("Agregar sesión sin sensor", icon: .plus, chevron: true,
-                                action: { Router.shared.push(.manualSession(client: repo.client)) })
-                    }
-                    ForEach(SessionGroup.group(repo.sessions)) { group in
-                        SectionTitle(group.title)
-                            .padding(.top, 24)
-                            .padding(.bottom, 8)
-                        SessionCard(sessions: group.sessions)
-                    }
-                }
-                .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 24, trailing: kGutter))
+                HistoryContent()
+                    .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 24, trailing: kGutter))
             }
             .contentMargins(.bottom, kTabBarInset, for: .scrollContent)
         }
     }
 }
 
+/// What Historial lists, without header or scroll: also a client's history
+/// for a trainer.
+struct HistoryContent: View {
+    @Environment(GymRepository.self) private var repo
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            if repo.sessions.isEmpty {
+                NoteBox(repo.client == nil
+                    ? "Aquí aparecerán tus sesiones cuando termines la primera."
+                    : "Todavía no hay sesiones.")
+                    .padding(.bottom, 16)
+            }
+            // For a workout the sensor did not record.
+            ListCard {
+                ListRow("Agregar sesión sin sensor", icon: .plus, chevron: true,
+                        action: { Router.shared.push(.manualSession(client: repo.client)) })
+            }
+            ForEach(SessionGroup.group(repo.sessions)) { group in
+                SectionTitle(group.title)
+                    .padding(.top, 24)
+                    .padding(.bottom, 8)
+                SessionCard(sessions: group.sessions)
+            }
+        }
+    }
+}
+
+/// Who recorded a session, when it was not the one looking: the user's
+/// trainer, or the trainer for a client.
+@MainActor
+func recorderLabel(_ session: WorkoutSession, in repo: GymRepository) -> String? {
+    guard let by = session.recordedBy else { return nil }
+    if repo.client == nil { return "Registrado por tu entrenador" }
+    return by == repo.userId ? "Registrado por ti" : nil
+}
+
 /// Tab "Progreso": each routine's progress, then the weight of each
 /// exercise with its small chart.
 struct ProgressTab: View {
+    var body: some View {
+        VStack(spacing: 0) {
+            TabHeader(title: "Progreso")
+            ScrollView {
+                ProgressContent()
+                    .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 24, trailing: kGutter))
+            }
+            .contentMargins(.bottom, kTabBarInset, for: .scrollContent)
+        }
+    }
+}
+
+/// What Progreso shows, without header or scroll: also a client's progress
+/// for a trainer.
+struct ProgressContent: View {
     @Environment(GymRepository.self) private var repo
 
     var body: some View {
         let routines = repo.trainedRoutines()
         let withWeight = repo.exercisesWithWeight()
         let weights = sessionWeights(repo.sessions.reversed())
-        VStack(spacing: 0) {
-            TabHeader(title: "Progreso")
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if routines.isEmpty && withWeight.isEmpty {
-                        NoteBox("Aquí verás tu progreso cuando termines tu primera sesión.")
-                    }
-                    if !routines.isEmpty {
-                        SectionTitle("Por rutina").padding(.bottom, 8)
-                        ListCard {
-                            ForEach(Array(routines.enumerated()), id: \.element.id) { i, r in
-                                if i > 0 { RowDivider() }
-                                ListRow(r.name, chevron: true, action: {
-                                    Router.shared.push(.routineProgress(r.id, client: repo.client))
-                                })
-                            }
-                        }
-                        .padding(.bottom, 28)
-                    }
-                    if !withWeight.isEmpty {
-                        SectionTitle("Peso por ejercicio").padding(.bottom, 8)
-                        ListCard {
-                            ForEach(Array(withWeight.enumerated()), id: \.element.id) { i, e in
-                                if i > 0 { RowDivider() }
-                                WeightRow(exercise: e, weights: weights[e.id] ?? [])
-                            }
-                        }
+        VStack(alignment: .leading, spacing: 0) {
+            if routines.isEmpty && withWeight.isEmpty {
+                NoteBox(repo.client == nil
+                    ? "Aquí verás tu progreso cuando termines tu primera sesión."
+                    : "Aquí se verá el progreso cuando haya sesiones.")
+            }
+            if !routines.isEmpty {
+                SectionTitle("Por rutina").padding(.bottom, 8)
+                ListCard {
+                    ForEach(Array(routines.enumerated()), id: \.element.id) { i, r in
+                        if i > 0 { RowDivider() }
+                        ListRow(r.name, chevron: true, action: {
+                            Router.shared.push(.routineProgress(r.id, client: repo.client))
+                        })
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 24, trailing: kGutter))
+                .padding(.bottom, 28)
             }
-            .contentMargins(.bottom, kTabBarInset, for: .scrollContent)
+            if !withWeight.isEmpty {
+                SectionTitle("Peso por ejercicio").padding(.bottom, 8)
+                ListCard {
+                    ForEach(Array(withWeight.enumerated()), id: \.element.id) { i, e in
+                        if i > 0 { RowDivider() }
+                        WeightRow(exercise: e, weights: weights[e.id] ?? [])
+                    }
+                }
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

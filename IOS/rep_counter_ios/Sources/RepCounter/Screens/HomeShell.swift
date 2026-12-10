@@ -1,14 +1,18 @@
 import SwiftUI
 
-/// Rutinas · Ejercicios · Historial · Progreso, under a floating bar.
+/// Rutinas · Ejercicios · Historial · Progreso, under a floating bar; a
+/// trainer has Clientes first.
 struct HomeShell: View {
     @Bindable private var router = Router.shared
     @Environment(AuthController.self) private var auth
+    @State private var placed = false
 
     var body: some View {
+        let tabs = HomeTab.visible(for: auth.user)
         ZStack {
             // All of them stay alive, like an IndexedStack, so each keeps its
             // scroll position and filters.
+            if tabs.contains(.clients) { tab(.clients) { ClientsTab() } }
             tab(.routines) { RoutinesTab() }
             tab(.exercises) { CatalogTab() }
             tab(.history) { HistoryTab() }
@@ -17,13 +21,23 @@ struct HomeShell: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay {
             GeometryReader { geo in
-                FloatingTabBar(tabs: HomeTab.visible(for: auth.user), selected: $router.homeTab)
+                FloatingTabBar(tabs: tabs, selected: $router.homeTab)
                     // 24 from the edge of the screen, a little into the home
                     // indicator's area; 12 on phones without one.
                     .padding(.bottom, geo.safeAreaInsets.bottom > 0 ? -10 : 12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
+        }
+        .onAppear {
+            // A trainer lands on the clients, once per arrival at home.
+            guard !placed else { return }
+            placed = true
+            if tabs.first == .clients && router.path.isEmpty { router.homeTab = .clients }
+        }
+        .onChange(of: tabs) { _, new in
+            // Trainer mode turned on (Clientes appears) or off (it goes).
+            if !new.contains(router.homeTab) { router.homeTab = .routines }
         }
     }
 
@@ -69,7 +83,7 @@ private struct FloatingTabBar: View {
             VStack(spacing: 2) {
                 AppIcon(tab.icon, color: ink, strokeWidth: on ? 2.4 : 1.75)
                 Text(tab.label)
-                    .font(.text(11, .semibold))
+                    .font(.text(tabs.count > 4 ? 10.5 : 11, .semibold))
                     .foregroundStyle(ink)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)

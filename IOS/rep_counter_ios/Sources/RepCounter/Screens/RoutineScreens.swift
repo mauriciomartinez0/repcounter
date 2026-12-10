@@ -179,6 +179,7 @@ private struct PlacementPill: View {
 
 struct RoutinesTab: View {
     @Environment(GymRepository.self) private var repo
+    @Environment(TrainerController.self) private var trainer
     @Environment(\.colors) private var c
     /// "Ordenar": the list turns into one to move routines up and down.
     @State private var ordering = false
@@ -221,7 +222,9 @@ struct RoutinesTab: View {
                 ListCard {
                     ForEach(repo.routines) { routine in
                         ListRow(routine.name, subtitle: routineSubtitle(routine), semibold: true, chevron: true,
-                                action: { Router.shared.push(.routineDetail(routine.id, client: repo.client)) })
+                                action: { Router.shared.push(.routineDetail(routine.id, client: repo.client)) }) {
+                            if let owner = routineOwnerTag(routine, in: repo, trainer: trainer) { TagPill(owner) }
+                        }
                         RowDivider()
                     }
                     ListRow("Nueva rutina", icon: .plus, action: {
@@ -346,6 +349,7 @@ private extension View {
 struct RoutineDetailScreen: View {
     let routineId: String
     @Environment(GymRepository.self) private var repo
+    @Environment(TrainerController.self) private var trainer
     @Environment(CatalogStore.self) private var catalog
     @Environment(SensorService.self) private var sensor
     @Environment(\.colors) private var c
@@ -359,9 +363,17 @@ struct RoutineDetailScreen: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
                         ScreenTitle(routine.name, subtitle: routineSubtitle(routine))
+                        let manageable = trainer.canManage(routine, in: repo)
+                        if let owner = routineOwnerNote(routine, in: repo, trainer: trainer) {
+                            NoteBox(owner, icon: manageable ? nil : .people)
+                        }
                         HStack(spacing: 8) {
-                            SecondaryButton("Editar", height: 44, fontSize: 15) {
-                                Router.shared.push(.routineEditor(routine, client: repo.client))
+                            // Routines managed by someone else (a trainer, or
+                            // the client for a trainer) are read-only.
+                            if manageable {
+                                SecondaryButton("Editar", height: 44, fontSize: 15) {
+                                    Router.shared.push(.routineEditor(routine, client: repo.client))
+                                }
                             }
                             SecondaryButton("Duplicar", height: 44, fontSize: 15) {
                                 let copy = repo.duplicateRoutine(routine.id)
@@ -609,7 +621,7 @@ struct RoutineEditorScreen: View {
             guard ok else { return }
             repo.deleteRoutine(routine.id)
             dirty = false
-            Router.shared.popToFirst()
+            Router.shared.popToStart(of: repo.client)
         }
     }
 

@@ -86,7 +86,7 @@ final class GymRepository {
     @ObservationIgnored var retryEvery: Duration = .seconds(30)
 
     /// The signed-in user. For a client's repository, the trainer.
-    private var userId: String?
+    private(set) var userId: String?
     private(set) var routines: [Routine] = []
     /// Newest first.
     private(set) var sessions: [WorkoutSession] = []
@@ -106,6 +106,21 @@ final class GymRepository {
     @ObservationIgnored private var again = false
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
     @ObservationIgnored private var retryTask: Task<Void, Never>?
+
+    /// A client's repository: the server no longer lets the trainer in (the
+    /// link ended). Sync stops, but the copy stays (a workout may still be
+    /// going on); RepositoryHub takes it from there.
+    @ObservationIgnored var onClientGone: ((GymRepository) -> Void)?
+    /// The server refused a change for good because of who manages the data
+    /// (a trainer's routine, a session the trainer did not record). The
+    /// local copy goes back to the server's; this explains why.
+    @ObservationIgnored var onRefused: ((String) -> Void)?
+    /// The routines or sessions must be fetched whole again to undo a change
+    /// the server refused.
+    @ObservationIgnored private var refetchRoutines = false
+    @ObservationIgnored private var refetchSessions = false
+    /// Set once the server said this client is not linked anymore.
+    private(set) var clientGone = false
 
     init(api: ApiClient, store: FileLocalStore, catalog: CatalogStore, owner: RepositoryOwner = .me) {
         self.api = api
@@ -169,6 +184,9 @@ final class GymRepository {
         syncIssue = nil
         lastSyncedAt = nil
         syncStatus = .idle
+        refetchRoutines = false
+        refetchSessions = false
+        clientGone = false
 
         guard userId != nil else { return }
         routines = (readJSON(file("routines")) as? [Any] ?? [])
@@ -317,6 +335,11 @@ final class GymRepository {
         if let old = self.routine(saved.id) {
             saved.assignedBy = saved.assignedBy ?? old.assignedBy
             saved.sourceRoutineId = saved.sourceRoutineId ?? old.sourceRoutineId
+        } else if client != nil {
+            // A routine the trainer creates for a client is assigned by the
+            // trainer (the server sets the same), so it can be edited here
+            // before the first sync.
+            saved.assignedBy = userId
         }
         replaceRoutine(saved)
         let id = saved.id
@@ -325,6 +348,14 @@ final class GymRepository {
         saveOutbox()
         scheduleSync()
         return saved
+    }
+
+    /// A routine the server created (a trainer assigning one of theirs to a
+    /// client): shown right away, before the next sync brings it.
+    func adoptRoutine(_ routine: Routine) {
+        guard userId != nil else { return }
+        replaceRoutine(routine)
+        saveRoutines()
     }
 
     /// Puts the routines in the order the user chose, on "Ordenar". The order
@@ -355,6 +386,9 @@ final class GymRepository {
     /// the summary go up together with the session.
     func saveSession(_ session: WorkoutSession) {
         guard userId != nil else { return }
+        var session = session
+        // Recorded by the trainer for a client (the server sets the same).
+        if client != nil && session.recordedBy == nil { session.recordedBy = userId }
         var all = sessions.filter { $0.id != session.id }
         all.insert(session, at: 0)
         all.sort { $0.startedAt > $1.startedAt }
@@ -407,7 +441,8 @@ final class GymRepository {
     /// Free workouts close in time to `session`, nearest first: the ones it
     /// can be merged with.
     func mergeCandidates(for session: WorkoutSession, limit: Int = 10) -> [WorkoutSession] {
-        let others = sessions.filter { $0.isFree && $0.id != session.id }
+        // For a client, only what the trainer recorded: the rest cannot change.
+        let others = sessions.filter { $0.isFree && $0.id != session.id && canChange($0) }
         let sorted = others.sorted {
             abs($0.startedAt.timeIntervalSince(session.startedAt))
                 < abs($1.startedAt.timeIntervalSince(session.startedAt))
@@ -464,7 +499,7 @@ final class GymRepository {
     }
 
     func sync() async {
-        guard userId != nil else { return }
+        guard userId != nil, !clientGone else { return }
         if let running {
             // A change arrived mid-sync: run once more when this one ends.
             again = true
@@ -485,7 +520,7 @@ final class GymRepository {
     }
 
     private func syncOnce() async {
-        guard let user = userId else { return }
+        guard let user = userId, !clientGone else { return }
         retryTask?.cancel()
         syncStatus = .syncing
         let check: () throws -> Void = { [weak self] in
@@ -512,6 +547,9 @@ final class GymRepository {
         } catch is NetworkError {
             syncStatus = .offline
             retryLater()
+        } catch let error as ApiError where Self.isClientGone(error) && client != nil {
+            if userId != user { return }
+            markClientGone()
         } catch let error as ApiError {
             if userId != user { return }
             // 401 here means the session ended; AuthController already reacted.
@@ -525,6 +563,48 @@ final class GymRepository {
             syncStatus = .error
             retryLater()
         }
+    }
+
+    /// The link with this client ended: nothing more goes up or comes down.
+    /// Changes still save on this phone, so a workout in progress can end
+    /// normally and its sessions be kept elsewhere (`unsyncedSessions`).
+    func markClientGone() {
+        guard client != nil, userId != nil, !clientGone else { return }
+        clientGone = true
+        debounceTask?.cancel()
+        retryTask?.cancel()
+        syncStatus = .idle
+        onClientGone?(self)
+    }
+
+    /// Sessions recorded on this phone that never reached the server.
+    func unsyncedSessions() -> [WorkoutSession] {
+        let ids = Set(outbox.filter { $0.type == "uploadSession" }.map(\.id))
+        return sessions.filter { ids.contains($0.id) }
+    }
+
+    /// A client's route answered that the trainer cannot reach the client.
+    static func isClientGone(_ error: ApiError) -> Bool {
+        error.status == 404 && error.code == "client_not_found"
+    }
+
+    /// Refusals because of who manages the data.
+    private static let refusalMessages: [String: String] = [
+        "routine_managed_by_trainer":
+            "Tu entrenador administra esta rutina: no puedes cambiarla ni eliminarla. Puedes duplicarla.",
+        "routine_not_assigned_by_trainer":
+            "Solo puedes cambiar las rutinas que asignaste tú. Quedó como estaba.",
+        "session_not_recorded_by_trainer":
+            "Solo puedes cambiar los entrenamientos que registraste tú. Quedó como estaba.",
+    ]
+
+    /// True when `error` is one of those refusals: the change is undone by
+    /// fetching the server's version again, and the user is told why.
+    private func refused(_ error: ApiError, routine: Bool) -> Bool {
+        guard error.status == 403, let message = Self.refusalMessages[error.code] else { return false }
+        if routine { refetchRoutines = true } else { refetchSessions = true }
+        onRefused?(message)
+        return true
     }
 
     private func retryLater() {
@@ -550,8 +630,9 @@ final class GymRepository {
             if op.type == "deleteRoutine" {
                 do {
                     _ = try await api.delete(path("/routines/\(op.id)"))
-                } catch let error as ApiError where error.isPermanent {
+                } catch let error as ApiError where error.isPermanent && !Self.isClientGone(error) {
                     // Already gone or refused for good: nothing to retry.
+                    _ = refused(error, routine: true)
                 }
                 try check()
                 done(op)
@@ -578,6 +659,10 @@ final class GymRepository {
                 if error.status == 410 {
                     // Deleted on another phone.
                     routines.removeAll { $0.id == op.id }
+                } else if Self.isClientGone(error) {
+                    throw error
+                } else if refused(error, routine: true) {
+                    // Undone when the routines are fetched again below.
                 } else if error.isPermanent {
                     syncIssue = "No se pudo guardar la rutina \"\(local.name)\": \(error.message)"
                 } else {
@@ -633,8 +718,9 @@ final class GymRepository {
             if op.type == "deleteSession" {
                 do {
                     _ = try await api.delete(path("/sessions/\(op.id)"))
-                } catch let error as ApiError where error.isPermanent {
+                } catch let error as ApiError where error.isPermanent && !Self.isClientGone(error) {
                     // Already gone: nothing to retry.
+                    _ = refused(error, routine: false)
                 }
                 try check()
                 done(op)
@@ -663,6 +749,10 @@ final class GymRepository {
                 if error.status == 410 {
                     // Deleted on another phone.
                     sessions.removeAll { $0.id == op.id }
+                } else if Self.isClientGone(error) {
+                    throw error
+                } else if refused(error, routine: false) {
+                    // Undone when the sessions are fetched again below.
                 } else if error.status == 404 {
                     // The upload was refused, and that was already reported.
                 } else if error.isPermanent {
@@ -711,6 +801,11 @@ final class GymRepository {
     }
 
     private func pullRoutines(_ check: () throws -> Void) async throws {
+        if refetchRoutines {
+            // From scratch: a refused change goes back to the server's.
+            routinesCursor = nil
+            refetchRoutines = false
+        }
         var query: [String: String] = [:]
         if let routinesCursor { query["since"] = routinesCursor }
         let response = try await api.get(path("/routines"), query: query)
@@ -756,6 +851,10 @@ final class GymRepository {
     }
 
     private func pullSessions(_ check: () throws -> Void) async throws {
+        if refetchSessions {
+            sessionsCursor = nil
+            refetchSessions = false
+        }
         var since = sessionsCursor ?? "1970-01-01T00:00:00Z"
         var changed = false
         while true {
