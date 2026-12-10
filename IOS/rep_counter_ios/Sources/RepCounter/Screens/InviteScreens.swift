@@ -212,11 +212,21 @@ enum QRCode {
 /// Shows who sent `code` and, if the user agrees, accepts it.
 @MainActor
 func acceptInvitation(code: String, trainer: TrainerController) async {
+    /// A code from a link stays saved until there is an answer for it.
+    func done() {
+        if trainer.pendingCode == code { trainer.clearPendingCode() }
+    }
+    /// The code can never work (not found, expired, used, own): forget it.
+    /// Offline or a server hiccup: keep it for later.
+    func failed(_ error: Error) {
+        showMessage(TrainerController.message(error))
+        if let error = error as? ApiError, error.isPermanent { done() }
+    }
     let who: TrainerLink
     do {
         who = try await trainer.previewInvitation(code)
     } catch {
-        showMessage(TrainerController.message(error))
+        failed(error)
         return
     }
     let ok = await confirm(
@@ -226,13 +236,14 @@ func acceptInvitation(code: String, trainer: TrainerController) async {
         confirmLabel: "Aceptar",
         cancelLabel: "Ahora no"
     )
-    guard ok else { return }
+    guard ok else { return done() }
     do {
         _ = try await trainer.acceptInvitation(code)
+        done()
         showMessage("Listo: \(who.name) es tu entrenador.")
         await trainer.repositories.me.sync()
     } catch {
-        showMessage(TrainerController.message(error))
+        failed(error)
     }
 }
 
@@ -277,6 +288,7 @@ private struct CodeDialog: View {
 struct TrainerModeSection: View {
     @Environment(AuthController.self) private var auth
     @Environment(TrainerController.self) private var trainer
+    @Environment(RepositoryHub.self) private var repositories
     @Environment(\.colors) private var c
     @State private var busy = false
 
@@ -284,22 +296,47 @@ struct TrainerModeSection: View {
 
     private func toggle(_ on: Bool) {
         Task {
+            busy = true
+            defer { busy = false }
+            // Sessions recorded for clients that never reached their
+            // accounts, to keep in the user's history if wanted.
+            var keep: [(ClientRef, [WorkoutSession])] = []
             if !on {
+                // What can still go up does, before the links end.
+                await repositories.syncAll()
+                let clientRepos = repositories.clientRepositories
+                let pending = clientRepos.reduce(0) { $0 + $1.pendingChanges }
+                let unsent = clientRepos.compactMap { repo in repo.client.map { ($0, repo.unsyncedSessions()) } }
+                    .filter { !$0.1.isEmpty }
                 let n = trainer.clients?.count ?? 0
                 let who = n == 0 ? "tus clientes" : n == 1 ? "tu cliente" : "tus \(n) clientes"
+                let lost = pending > 0
+                    ? " Hay \(pending) \(plural(pending, "cambio", "cambios")) de tus clientes que todavía no "
+                        + "\(plural(pending, "llegó", "llegaron")) al servidor, probablemente por falta de internet: "
+                        + "no se \(plural(pending, "subirá", "subirán")) a sus cuentas."
+                    : " Sus datos se quedan en sus cuentas."
                 let ok = await confirm(
                     title: "¿Desactivar el modo entrenador?",
-                    message: "Termina el vínculo con \(who) y se anulan las invitaciones sin usar. "
-                        + "Sus datos se quedan en sus cuentas.",
+                    message: "Termina el vínculo con \(who) y se anulan las invitaciones sin usar." + lost,
                     confirmLabel: "Desactivar",
                     destructive: true
                 )
                 guard ok else { return }
+                let count = unsent.reduce(0) { $0 + $1.1.count }
+                if count > 0, await askKeepClientSessions(
+                    title: "Entrenamientos sin subir",
+                    message: "\(count) \(plural(count, "entrenamiento", "entrenamientos")) que registraste para "
+                        + "tus clientes no \(plural(count, "llegó", "llegaron")) a sus cuentas. "
+                        + "Puedes guardarlos en tu historial."
+                ) {
+                    keep = unsent
+                }
             }
-            busy = true
-            defer { busy = false }
             do {
                 try await trainer.setTrainerMode(on, auth: auth)
+                for (client, sessions) in keep {
+                    moveToMyHistory(sessions, from: client, into: repositories.me)
+                }
                 showMessage(on
                     ? "Modo entrenador activado. Tus clientes están en la pestaña Clientes."
                     : "Modo entrenador desactivado.")

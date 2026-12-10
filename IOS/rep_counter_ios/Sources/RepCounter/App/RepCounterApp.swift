@@ -63,16 +63,16 @@ final class AppServices {
         // screen.
         repositories.switchUser(auth.user?.id)
         trainer.switchUser(auth.user?.id)
-        trainer.pendingCode = TrainerController.launchCode
+        if let code = TrainerController.launchCode { trainer.receiveInviteCode(code) }
         TrainerController.launchCode = nil
         auth.onUserChanged = { [weak self] id in
             self?.repositories.switchUser(id)
             self?.trainer.switchUser(id)
         }
         repositories.onRefused = { showMessage($0) }
-        repositories.onClientGone = { [weak self] client, pending in
-            self?.trainer.clientUnlinked(client)
-            leaveClient(client, pending: pending)
+        repositories.onClientGone = { [weak self] client in
+            // Settled by RootView once nothing is recorded for the client.
+            self?.trainer.clientGone(client)
         }
     }
 }
@@ -117,7 +117,7 @@ private struct AppEntry: View {
             // when it is.
             guard let code = TrainerController.inviteCode(from: url) else { return }
             if let services {
-                services.trainer.pendingCode = code
+                services.trainer.receiveInviteCode(code)
             } else {
                 TrainerController.launchCode = code
             }
@@ -185,6 +185,8 @@ struct RootView: View {
             }
         }
         .onChange(of: services.trainer.pendingCode) { _, _ in offerPendingInvitation() }
+        .onChange(of: services.trainer.goneClients) { _, _ in settleGone() }
+        .onChange(of: router.path) { _, _ in settleGone() }
         .task {
             offerPendingInvitation()
             if services.auth.signedIn { await services.trainer.refreshTrainers() }
@@ -204,9 +206,19 @@ struct RootView: View {
 
     /// An invitation from a link, once someone is signed in to accept it.
     private func offerPendingInvitation() {
-        guard services.auth.signedIn, let code = services.trainer.pendingCode else { return }
-        services.trainer.pendingCode = nil
-        Task { await acceptInvitation(code: code, trainer: services.trainer) }
+        let trainer = services.trainer
+        guard services.auth.signedIn, let code = trainer.pendingCode, !trainer.offeringCode else { return }
+        trainer.offeringCode = true
+        Task {
+            // The code stays saved until it is accepted, declined or found
+            // to be useless; a network failure keeps it for later.
+            await acceptInvitation(code: code, trainer: trainer)
+            trainer.offeringCode = false
+        }
+    }
+
+    private func settleGone() {
+        settleGoneClients(trainer: services.trainer, repositories: services.repositories, user: services.auth.user)
     }
 
     @ViewBuilder
@@ -236,7 +248,7 @@ struct RouteScreen: View {
             // Whose account this is, on every screen of a client's, so the
             // trainer never records a workout in the wrong one.
             .safeAreaInset(edge: .top, spacing: 0) {
-                if let client = route.client, !route.isClientHome { ClientBanner(name: client.name) }
+                if let client = route.client, !route.isClientHome { ClientBanner(client: client) }
             }
     }
 

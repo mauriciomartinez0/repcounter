@@ -9,24 +9,31 @@ import SwiftUI
 
 // MARK: - Shared pieces
 
-/// "Entrenando a Ana", on top of every screen of a client's data.
+/// "Entrenando a Ana", on top of every screen of a client's data. If the
+/// link ends meanwhile, it says the workout will not reach the client.
 struct ClientBanner: View {
-    let name: String
+    let client: ClientRef
+    @Environment(TrainerController.self) private var trainer
     @Environment(\.colors) private var c
 
     var body: some View {
+        let gone = trainer.isGone(client)
         HStack(spacing: 6) {
-            AppIcon(.people, size: 16, color: c.selectInk, strokeWidth: 2)
-            Text("Entrenando a \(name)")
+            AppIcon(gone ? .warning : .people, size: 16, color: gone ? c.amber : c.selectInk, strokeWidth: 2)
+            Text(gone
+                ? "\(client.name) ya no es tu cliente; este entrenamiento no se podrá subir a su cuenta"
+                : "Entrenando a \(client.name)")
                 .font(.text(13, .semibold))
-                .foregroundStyle(c.selectInk)
-                .lineLimit(1)
+                .foregroundStyle(gone ? c.amber : c.selectInk)
+                .lineLimit(gone ? 3 : 1)
                 .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 12)
-        .frame(height: 28)
-        .background(c.select, in: Capsule())
-        .overlay(Capsule().strokeBorder(c.selectEdge ?? .clear, lineWidth: 1))
+        .padding(.vertical, 5)
+        .frame(minHeight: 28)
+        .background(gone ? c.amberTint : c.select, in: Capsule())
+        .overlay(Capsule().strokeBorder(gone ? .clear : c.selectEdge ?? .clear, lineWidth: 1))
         .padding(.horizontal, kGutter)
         .padding(.bottom, 4)
         .frame(maxWidth: .infinity)
@@ -90,20 +97,112 @@ func formatRelativeDay(_ d: Date, now: Date = Date()) -> String {
     }
 }
 
-/// The link with `client` ended while the trainer was working on the
-/// client's data: back to Clientes, and why.
+// MARK: - A link that ends
+
+/// Clients being settled right now (their dialog is on screen).
+@MainActor private var settlingClients: Set<String> = []
+
+/// Something is being recorded for `client`: a workout, its summary before
+/// "Listo", or a session typed by hand. Those screens stay until finished.
 @MainActor
-func leaveClient(_ client: ClientRef, pending: Int) {
+private func recordingFor(_ client: ClientRef) -> Bool {
+    Router.shared.path.contains { route in
+        switch route {
+        case .workout(let spec): spec.client == client
+        case .summary(_, let justFinished, let c): justFinished && c == client
+        case .manualSession(let c): c == client
+        default: false
+        }
+    }
+}
+
+/// Settles every client whose link ended and that nothing is being
+/// recorded for anymore: leaves their screens, offers to keep the sessions
+/// that never reached their account, and deletes this phone's copy. Called
+/// whenever a link ends and whenever the screens change.
+@MainActor
+func settleGoneClients(trainer: TrainerController, repositories: RepositoryHub, user: UserProfile?) {
+    for client in trainer.goneClients where !settlingClients.contains(client.id) && !recordingFor(client) {
+        settlingClients.insert(client.id)
+        Task {
+            await settle(client, trainer: trainer, repositories: repositories, user: user)
+            settlingClients.remove(client.id)
+        }
+    }
+}
+
+@MainActor
+private func settle(_ client: ClientRef, trainer: TrainerController, repositories: RepositoryHub,
+                    user: UserProfile?) async {
     let router = Router.shared
     if let first = router.path.firstIndex(where: { $0.client == client }) {
         for route in router.path[first...] { router.blocked.remove(route) }
         router.path = Array(router.path.prefix(first))
-        if router.path.isEmpty && router.root == .home { router.homeTab = .clients }
     }
-    let lost = pending > 0
-        ? " Se descartaron \(pending) \(plural(pending, "cambio", "cambios")) que no alcanzaron a subir."
-        : ""
-    showMessage("Ya no entrenas a \(client.name): el vínculo terminó y sus datos quedan en su cuenta." + lost)
+    if router.path.isEmpty && router.root == .home {
+        router.homeTab = HomeTab.visible(for: user).contains(.clients) ? .clients : .routines
+    }
+    let repo = repositories.repository(for: client)
+    let sessions = repo.client == client ? repo.unsyncedSessions() : []
+    let others = max(0, repo.pendingChanges - sessions.count)
+    var outcome = ""
+    if !sessions.isEmpty {
+        let n = sessions.count
+        let keep = await askKeepClientSessions(
+            title: "Ya no entrenas a \(client.name)",
+            message: "El vínculo terminó y \(n) \(plural(n, "entrenamiento", "entrenamientos")) que "
+                + "registraste no \(plural(n, "alcanzó", "alcanzaron")) a subir a su cuenta. "
+                + "Puedes guardarlos en tu historial."
+        )
+        if keep {
+            moveToMyHistory(sessions, from: client, into: repositories.me)
+            outcome = " \(plural(n, "Se guardó", "Se guardaron")) \(n) \(plural(n, "entrenamiento", "entrenamientos")) "
+                + "en tu historial."
+        } else {
+            outcome = " Se \(plural(n, "descartó", "descartaron")) \(n) "
+                + "\(plural(n, "entrenamiento", "entrenamientos")) sin subir."
+        }
+    }
+    if others > 0 {
+        outcome += " Se \(plural(others, "descartó", "descartaron")) \(others) "
+            + "\(plural(others, "cambio", "cambios")) sin subir."
+    }
+    repositories.forgetClient(client)
+    trainer.clientSettled(client)
+    showMessage("Ya no entrenas a \(client.name): el vínculo terminó y sus datos quedan en su cuenta." + outcome)
+}
+
+/// "Guardar en mi historial" or "Descartar". Closing the dialog keeps them:
+/// nothing is lost without saying so.
+@MainActor
+func askKeepClientSessions(title: String, message: String) async -> Bool {
+    let keep: Bool? = await OverlayCenter.shared.dialog { finish in
+        AnyView(AppDialog(title: title, stacked: true) {
+            Text(message)
+                .font(.text(15))
+                .modifier(InkColor(\.ink2))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        } actions: {
+            PrimaryButton("Guardar en mi historial", height: 44) { finish(true) }
+            DestructiveButton("Descartar", height: 44) { finish(false) }
+        })
+    }
+    return keep ?? true
+}
+
+/// Copies sessions recorded for a client into the user's own history, as
+/// free workouts named after the client (the routine is the client's).
+@MainActor
+func moveToMyHistory(_ sessions: [WorkoutSession], from client: ClientRef, into me: GymRepository) {
+    for session in sessions where !session.sets.isEmpty {
+        let copy = WorkoutSession(
+            id: newId(), routineId: nil, title: String("\(client.name) · \(session.title)".prefix(100)),
+            startedAt: session.startedAt, endedAt: session.endedAt, sets: session.sets
+        )
+        me.saveSession(copy)
+        me.commitSession(copy.id)
+    }
 }
 
 // MARK: - Clientes
@@ -354,9 +453,7 @@ struct ClientDetailScreen: View {
                 showMessage("Asignaste \"\(picked.name)\" a \(client.name).")
             } catch {
                 if let error = error as? ApiError, GymRepository.isClientGone(error) {
-                    repositories.forgetClient(client)
-                    trainer.clientUnlinked(client)
-                    leaveClient(client, pending: 0)
+                    repositories.clientGone(client)
                 } else {
                     showMessage(TrainerController.message(error))
                 }

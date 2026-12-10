@@ -108,7 +108,8 @@ final class GymRepository {
     @ObservationIgnored private var retryTask: Task<Void, Never>?
 
     /// A client's repository: the server no longer lets the trainer in (the
-    /// link ended). Sync stops; RepositoryHub takes it from there.
+    /// link ended). Sync stops, but the copy stays (a workout may still be
+    /// going on); RepositoryHub takes it from there.
     @ObservationIgnored var onClientGone: ((GymRepository) -> Void)?
     /// The server refused a change for good because of who manages the data
     /// (a trainer's routine, a session the trainer did not record). The
@@ -185,6 +186,7 @@ final class GymRepository {
         syncStatus = .idle
         refetchRoutines = false
         refetchSessions = false
+        clientGone = false
 
         guard userId != nil else { return }
         routines = (readJSON(file("routines")) as? [Any] ?? [])
@@ -547,10 +549,7 @@ final class GymRepository {
             retryLater()
         } catch let error as ApiError where Self.isClientGone(error) && client != nil {
             if userId != user { return }
-            // The link ended: retrying will not help.
-            clientGone = true
-            syncStatus = .idle
-            onClientGone?(self)
+            markClientGone()
         } catch let error as ApiError {
             if userId != user { return }
             // 401 here means the session ended; AuthController already reacted.
@@ -564,6 +563,24 @@ final class GymRepository {
             syncStatus = .error
             retryLater()
         }
+    }
+
+    /// The link with this client ended: nothing more goes up or comes down.
+    /// Changes still save on this phone, so a workout in progress can end
+    /// normally and its sessions be kept elsewhere (`unsyncedSessions`).
+    func markClientGone() {
+        guard client != nil, userId != nil, !clientGone else { return }
+        clientGone = true
+        debounceTask?.cancel()
+        retryTask?.cancel()
+        syncStatus = .idle
+        onClientGone?(self)
+    }
+
+    /// Sessions recorded on this phone that never reached the server.
+    func unsyncedSessions() -> [WorkoutSession] {
+        let ids = Set(outbox.filter { $0.type == "uploadSession" }.map(\.id))
+        return sessions.filter { ids.contains($0.id) }
     }
 
     /// A client's route answered that the trainer cannot reach the client.

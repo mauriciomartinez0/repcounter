@@ -39,9 +39,11 @@ final class RepositoryHub {
     /// would only hear "not found" again.
     @ObservationIgnored private var unlinked: Set<String> = []
 
-    /// A client's link ended (on the client's side, or from another phone)
-    /// and this phone's copy was deleted: `pending` changes were lost.
-    @ObservationIgnored var onClientGone: ((ClientRef, _ pending: Int) -> Void)?
+    /// A client's link ended (on the client's side, or from another phone).
+    /// The client's repository stopped syncing but keeps its copy until
+    /// `forgetClient`, once nothing is being recorded for the client and its
+    /// unsent sessions were kept or discarded.
+    @ObservationIgnored var onClientGone: ((ClientRef) -> Void)?
     /// The server refused a change because of who manages it; the message
     /// says why (see GymRepository.onRefused).
     @ObservationIgnored var onRefused: ((String) -> Void)?
@@ -61,13 +63,14 @@ final class RepositoryHub {
     /// act for, and the client gets an empty repository that saves nothing.
     func repository(for client: ClientRef?) -> GymRepository {
         guard let client else { return me }
+        // Also a client just gone: its screens keep the same repository.
+        if userId != nil, let cached = clients[client.id] { return cached }
         guard let userId, !unlinked.contains(client.id) else {
             if let placeholder = placeholders[client.id] { return placeholder }
             let placeholder = GymRepository(api: api, store: store, catalog: catalog, owner: .client(client))
             placeholders[client.id] = placeholder
             return placeholder
         }
-        if let cached = clients[client.id] { return cached }
         return open(client, userId: userId)
     }
 
@@ -75,14 +78,22 @@ final class RepositoryHub {
         let repo = GymRepository(api: api, store: store, catalog: catalog, owner: .client(client))
         repo.onRefused = { [weak self] in self?.onRefused?($0) }
         repo.onClientGone = { [weak self] repo in
-            guard let self, let ref = repo.client else { return }
-            let pending = repo.pendingChanges
-            forgetClient(ref)
-            onClientGone?(ref, pending)
+            guard let ref = repo.client else { return }
+            self?.onClientGone?(ref)
         }
         clients[client.id] = repo
         repo.switchUser(userId)
         return repo
+    }
+
+    /// The server answered that `client` is not linked anymore (outside a
+    /// sync, e.g. assigning a routine): same as when a sync finds out.
+    func clientGone(_ client: ClientRef) {
+        if let repo = clients[client.id] {
+            repo.markClientGone()
+        } else {
+            onClientGone?(client)
+        }
     }
 
     /// The link with `client` ended: deletes this phone's copy of the

@@ -87,6 +87,7 @@ struct NewInvitation: Hashable {
 final class TrainerController {
     private static let kClients = "trainer.clients."
     private static let kTrainers = "trainer.trainers."
+    private static let kPendingCode = "trainer.pendingInvite"
 
     @ObservationIgnored let api: ApiClient
     @ObservationIgnored let repositories: RepositoryHub
@@ -105,11 +106,42 @@ final class TrainerController {
     /// The user's trainers; nil while unknown (never fetched on this phone).
     private(set) var trainers: [TrainerLink]?
     /// From a repcounter://invite link: waits for sign in, then is offered.
-    var pendingCode: String?
+    /// Kept on disk, so it survives the app closing during sign up.
+    private(set) var pendingCode: String?
+    /// The pending code is on screen right now.
+    @ObservationIgnored var offeringCode = false
+    /// Clients whose link ended while their data was open here, waiting
+    /// until nothing is being recorded for them (see settleGoneClients).
+    private(set) var goneClients: [ClientRef] = []
 
     init(api: ApiClient, repositories: RepositoryHub) {
         self.api = api
         self.repositories = repositories
+        pendingCode = prefs.string(forKey: Self.kPendingCode)
+    }
+
+    func receiveInviteCode(_ code: String) {
+        pendingCode = code
+        prefs.set(code, forKey: Self.kPendingCode)
+    }
+
+    /// The invitation was accepted, declined, or can never be accepted.
+    func clearPendingCode() {
+        pendingCode = nil
+        prefs.removeObject(forKey: Self.kPendingCode)
+    }
+
+    func isGone(_ client: ClientRef) -> Bool { goneClients.contains(client) }
+
+    /// The server said `client` is not linked anymore.
+    func clientGone(_ client: ClientRef) {
+        if !goneClients.contains(client) { goneClients.append(client) }
+        clientUnlinked(client)
+    }
+
+    /// Its data was kept or discarded and the copy deleted.
+    func clientSettled(_ client: ClientRef) {
+        goneClients.removeAll { $0 == client }
     }
 
     // MARK: - User
@@ -126,6 +158,7 @@ final class TrainerController {
         clientsProblem = nil
         clients = nil
         trainers = nil
+        goneClients = []
         guard let userId else { return }
         clients = readList(Self.kClients + userId)?.compactMap { try? ClientSummary(json: $0) }
         trainers = readList(Self.kTrainers + userId)?.compactMap { try? TrainerLink(json: $0) }
@@ -166,6 +199,7 @@ final class TrainerController {
         if !on {
             repositories.forgetAllClients()
             setClients([])
+            goneClients = []
         }
     }
 
@@ -174,16 +208,19 @@ final class TrainerController {
     var tzQuery: [String: String] { ["tz": TimeZone.current.identifier] }
 
     func refreshClients() async {
-        guard userId != nil else { return }
+        guard let user = userId else { return }
         loadingClients = true
         defer { loadingClients = false }
         do {
             let response = try await api.get("/trainer/clients", query: tzQuery)
+            // Signed out or in as someone else meanwhile.
+            guard userId == user else { return }
             let list = (response.body as? [Any] ?? []).compactMap { ($0 as? JSON).flatMap { try? ClientSummary(json: $0) } }
             setClients(list)
             clientsProblem = nil
             repositories.relink(list.map(\.id))
         } catch {
+            guard userId == user else { return }
             clientsProblem = Self.message(error)
         }
     }
@@ -256,9 +293,10 @@ final class TrainerController {
     // MARK: - Trainers (client)
 
     func refreshTrainers() async {
-        guard userId != nil else { return }
+        guard let user = userId else { return }
         do {
             let response = try await api.get("/me/trainers")
+            guard userId == user else { return }
             setTrainers((response.body as? [Any] ?? []).compactMap {
                 ($0 as? JSON).flatMap { try? TrainerLink(json: $0) }
             })
