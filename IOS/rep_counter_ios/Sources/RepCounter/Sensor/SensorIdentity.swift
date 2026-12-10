@@ -93,6 +93,20 @@ struct RememberedSensor: Codable, Equatable {
         peripheral = sensor.peripheral
     }
 
+    var fullId: UInt64? { identity.flatMap { SensorIdentity.fullId(serial: $0) } }
+    var shortId: String? {
+        if let fullId { return SensorIdentity.shortId(fullId: fullId) }
+        return identity?.count == 4 ? identity : nil
+    }
+
+    /// 2 for the full id, 1 for the short one, 0 for none.
+    var strength: Int { fullId != nil ? 2 : (shortId != nil ? 1 : 0) }
+
+    /// "RepCounter-3FA2", or "RepCounter (sin ID)".
+    var displayName: String {
+        shortId.map { "\(SensorIdentity.namePrefix)-\($0)" } ?? "\(SensorIdentity.namePrefix) (sin ID)"
+    }
+
     /// Same peripheral on this phone, or the same board under a new UUID
     /// (CoreBluetooth assigns fresh ones after the phone forgets devices).
     func matches(_ sensor: DiscoveredSensor) -> Bool {

@@ -119,8 +119,7 @@ struct ConnectionScreen: View {
                     // the sensor at hand.
                     TextAction(label: popOnConnect ? "Volver" : "Seguir sin sensor", weight: .semibold, size: 15) {
                         left = true
-                        // Nobody to pick from the list once the screen is gone.
-                        if sensor.choosing { sensor.cancel() }
+                        stopSearching()
                         continueFlow(connected: false)
                     }
                 }
@@ -137,10 +136,18 @@ struct ConnectionScreen: View {
             }
         }
         .onChange(of: sensor.connected) { _, _ in onSensor() }
+        // Back swipe too: nobody is left to pick from the list.
+        .onDisappear { stopSearching() }
         .onChange(of: sensor.status) { _, status in
             // Connected elsewhere, then dropped: leave the screen's normal flow.
             if managing && status != .ready { managing = false }
         }
+    }
+
+    /// The search belongs to this screen: leaving it stops scanning. A
+    /// connection already under way goes on.
+    private func stopSearching() {
+        if sensor.status == .scanning { sensor.cancel() }
     }
 
     /// "Firmware 1.1.0 · Serie 0123456789ABCDEF", when the sensor says.
@@ -154,9 +161,14 @@ struct ConnectionScreen: View {
         if connected {
             return ("Conectado", sensor.connectedSensor?.displayName ?? "RepCounter")
         }
+        if choosing, let missing = sensor.missingSensorName {
+            return ("No encontramos tu sensor",
+                    "\(missing) no aparece. Revisa que esté encendido; se conecta solo en cuanto aparezca. "
+                        + "O elige otro de la lista.")
+        }
         if choosing {
             return ("Elige tu sensor",
-                    "Hay más de uno cerca. Acerca el tuyo al teléfono: queda arriba, con más señal.")
+                    "Hay más de uno cerca. Busca el número de tu sensor; el más cercano suele tener más señal.")
         }
         if sensor.status == .connecting, let target = sensor.currentSensor {
             return ("Conectando", target.displayName)
@@ -195,6 +207,8 @@ private struct SensorPickerList: View {
                 row(item)
             }
         }
+        // The service keeps the order fixed while the list is up; only new
+        // sensors appear, at the end.
         .animation(.default, value: sensors.map(\.id))
     }
 
@@ -206,9 +220,21 @@ private struct SensorPickerList: View {
         }) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(item.displayName)
-                        .font(.text(17, .semibold))
-                        .foregroundStyle(c.ink)
+                    // The number is what tells two sensors apart: it leads.
+                    if let shortId = item.shortId {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(shortId)
+                                .font(.system(size: 24, weight: .bold, design: .monospaced))
+                                .foregroundStyle(c.ink)
+                            Text(SensorIdentity.namePrefix)
+                                .font(.text(13, .medium))
+                                .foregroundStyle(c.ink2)
+                        }
+                    } else {
+                        Text(item.displayName)
+                            .font(.text(17, .semibold))
+                            .foregroundStyle(c.ink)
+                    }
                     if lastUsed {
                         Text("Último usado")
                             .font(.text(12, .semibold))
@@ -224,7 +250,7 @@ private struct SensorPickerList: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
-            .frame(minHeight: lastUsed ? 68 : 56)
+            .frame(minHeight: lastUsed ? 72 : 60)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(item.displayName + (lastUsed ? ", último usado" : ""))

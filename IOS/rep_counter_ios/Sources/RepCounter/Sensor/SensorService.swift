@@ -190,7 +190,9 @@ final class SensorService {
 
     // MARK: Which sensor
 
-    /// Sensors seen in this search, best signal first. Empty outside one.
+    /// Sensors seen in this search. Best signal first until the list is
+    /// offered; from then on the order stays put (newcomers go last), so a row
+    /// never moves under the user's finger. Empty outside a search.
     private(set) var discovered: [DiscoveredSensor] = []
     /// True once the search offers the list instead of connecting on its own.
     private(set) var choosing = false
@@ -198,14 +200,19 @@ final class SensorService {
     private(set) var currentSensor: DiscoveredSensor?
     /// Model, serial and firmware of the connected sensor, when it says.
     private(set) var deviceInfo = SensorDeviceInfo.empty
-    /// The last sensor connected, for the "Último usado" badge. Kept when
-    /// the user switches sensor; `preferred` is not.
+    /// The last sensor connected, for the "Último usado" badge.
     private(set) var lastUsed = RememberedSensor.load(SensorService.lastUsedKey)
-    /// Connected to on sight. Nil after "Cambiar de sensor".
+    /// Connected to on sight. Replaced only by the next successful
+    /// connection, so cancelling "Cambiar de sensor" keeps it.
     @ObservationIgnored private var preferred = RememberedSensor.load(SensorService.preferredKey)
-    /// The user asked to switch: show the list even with one sensor around.
+    /// The user asked to switch: show the list even with one sensor around,
+    /// and do not jump back to the remembered one. Only for this search.
     @ObservationIgnored private var forcePicker = false
-    @ObservationIgnored private var scanStartedAt = Date.distantPast
+    /// When the radio actually started scanning: nil while Bluetooth is still
+    /// powering on or waiting for permission.
+    @ObservationIgnored private var scanStartedAt: Date?
+    /// Since when the list has been empty, while scanning.
+    @ObservationIgnored private var emptySince: Date?
     @ObservationIgnored private var firstSeenAt: Date?
     @ObservationIgnored private var scanTicker: Task<Void, Never>?
 
@@ -214,6 +221,12 @@ final class SensorService {
     /// How long a search listens after the first sensor before deciding, so a
     /// second one has time to show up.
     private static let decideAfter: TimeInterval = 2
+    /// With a remembered sensor, how long to wait for it before offering the
+    /// others: after a dropped link the board takes a moment to advertise
+    /// again, and the one in range is likely someone else's.
+    private static let waitForPreferred: TimeInterval = 12
+    /// Nothing in range for this long: "Sensor no encontrado".
+    private static let notFoundAfter: TimeInterval = 16
     /// A sensor not heard from for this long left (or was switched off).
     private static let staleAfter: TimeInterval = 8
     /// A list nobody picks from stops searching after this long.
@@ -221,6 +234,13 @@ final class SensorService {
 
     var connectedSensor: DiscoveredSensor? { connected ? currentSensor : nil }
     var hasPreferredSensor: Bool { preferred != nil }
+
+    /// The list is offered because the remembered sensor did not show up:
+    /// its name ("RepCounter-3FA2"), for "No encontramos tu sensor".
+    var missingSensorName: String? {
+        guard choosing, !forcePicker, let preferred else { return nil }
+        return preferred.displayName
+    }
 
     func isLastUsed(_ sensor: DiscoveredSensor) -> Bool { lastUsed?.matches(sensor) ?? false }
 
@@ -260,7 +280,8 @@ final class SensorService {
         choosing = false
         currentSensor = nil
         firstSeenAt = nil
-        scanStartedAt = Date()
+        scanStartedAt = nil
+        emptySince = nil
         driver.scan()
         guard status == .scanning else { return }
         scanTicker?.cancel()
@@ -279,46 +300,61 @@ final class SensorService {
     func choose(_ sensor: DiscoveredSensor) {
         guard status == .scanning else { return }
         choosing = false
-        currentSensor = sensor
+        currentSensor = withRememberedIdentity(sensor)
         driver.connect(to: sensor.peripheral)
     }
 
-    /// "Cambiar de sensor": drops the link, forgets the preference and
-    /// searches again, always offering the list.
+    /// "Cambiar de sensor": drops the link and searches again, always
+    /// offering the list. The new sensor becomes the preferred one once it
+    /// connects; cancelling keeps the old one.
     func switchSensor() {
-        preferred = nil
-        RememberedSensor.save(nil, Self.preferredKey)
-        forcePicker = true
         driver.cancel()
+        // After cancel: going idle clears it.
+        forcePicker = true
         connect()
     }
 
+    /// The radio is scanning now: the search's clocks start here, not while
+    /// Bluetooth powers on or the permission prompt is up.
+    fileprivate func scanStarted() {
+        guard status == .scanning, scanStartedAt == nil else { return }
+        let now = Date()
+        scanStartedAt = now
+        if discovered.isEmpty { emptySince = now }
+    }
+
     private func scanTick() {
+        guard let started = scanStartedAt else { return }
         let now = Date()
         let fresh = discovered.filter { now.timeIntervalSince($0.lastSeen) < Self.staleAfter }
-        if fresh.count != discovered.count { discovered = fresh }
-        if now.timeIntervalSince(scanStartedAt) > Self.giveUpAfter {
+        if fresh.count != discovered.count {
+            discovered = fresh
+            if fresh.isEmpty { emptySince = now }
+        }
+        if discovered.isEmpty {
+            // Nothing in range (any more): give up as before, list or not.
+            if now.timeIntervalSince(emptySince ?? started) >= Self.notFoundAfter {
+                driver.cancel()
+                set(.failed, .notFound)
+            }
+            return
+        }
+        if now.timeIntervalSince(started) > Self.giveUpAfter {
             driver.cancel()
             return
         }
-        guard !choosing, let first = firstSeenAt, now.timeIntervalSince(first) >= Self.decideAfter,
-              !discovered.isEmpty
-        else { return }
+        guard !choosing, let first = firstSeenAt else { return }
+        let waiting = preferred != nil && !forcePicker
+        guard now.timeIntervalSince(first) >= (waiting ? Self.waitForPreferred : Self.decideAfter) else { return }
         // Remembered but not around: the one in range may be someone else's,
         // so ask rather than guess.
         if preferred == nil && !forcePicker && discovered.count == 1 {
             choose(discovered[0])
         } else {
+            // Ordered once, then frozen while the user reads it.
+            sortDiscovered()
             choosing = true
         }
-    }
-
-    /// The driver's scan window closed. With sensors in the list the user is
-    /// choosing; keep looking. With none, give up as before.
-    fileprivate func scanTimedOut() -> Bool {
-        guard status == .scanning, discovered.isEmpty else { return false }
-        set(.failed, .notFound)
-        return true
     }
 
     /// One advertisement. `rssi` 127 means the phone could not measure it.
@@ -341,26 +377,50 @@ final class SensorService {
                 || now.timeIntervalSince(old.lastSeen) >= 1 {
                 updated.lastSeen = now
                 discovered[i] = updated
-                sortDiscovered()
+                if !choosing { sortDiscovered() }
             }
             sensor = updated
         } else {
             sensor = DiscoveredSensor(peripheral: peripheral, fullId: fullId, shortId: shortId,
                                       rssi: rssi == 127 ? -100 : rssi, lastSeen: now)
+            // While the list is offered, newcomers go last.
             discovered.append(sensor)
-            sortDiscovered()
+            if !choosing { sortDiscovered() }
             if firstSeenAt == nil { firstSeenAt = now }
+            emptySince = nil
         }
-        if let preferred, preferred.matches(sensor) { choose(sensor) }
+        if !forcePicker, let preferred, preferred.matches(sensor) { choose(sensor) }
     }
 
     private func sortDiscovered() {
         discovered.sort { ($0.rssi, $0.peripheral.uuidString) > ($1.rssi, $1.peripheral.uuidString) }
     }
 
-    /// Connected: this is the sensor to look for next time.
+    /// Fills in the id an advertisement without its scan response left out,
+    /// from what is remembered about the same peripheral.
+    private func withRememberedIdentity(_ sensor: DiscoveredSensor) -> DiscoveredSensor {
+        guard sensor.fullId == nil else { return sensor }
+        var sensor = sensor
+        for remembered in [preferred, lastUsed].compactMap({ $0 })
+        where remembered.peripheral == sensor.peripheral {
+            if let full = remembered.fullId {
+                sensor.fullId = full
+                sensor.shortId = SensorIdentity.shortId(fullId: full)
+                break
+            }
+            if sensor.shortId == nil, let short = remembered.shortId { sensor.shortId = short }
+        }
+        return sensor
+    }
+
+    /// Connected: this is the sensor to look for next time. Never trades a
+    /// known identity for a weaker one of the same peripheral.
     private func remember(_ sensor: DiscoveredSensor) {
-        let remembered = RememberedSensor(sensor)
+        var remembered = RememberedSensor(sensor)
+        for old in [preferred, lastUsed].compactMap({ $0 })
+        where old.peripheral == remembered.peripheral && old.strength > remembered.strength {
+            remembered.identity = old.identity
+        }
         preferred = remembered
         lastUsed = remembered
         RememberedSensor.save(remembered, Self.preferredKey)
@@ -520,6 +580,8 @@ final class SensorService {
             deviceInfo = .empty
             discovered = []
             choosing = false
+            forcePicker = false
+            scanStartedAt = nil
             scanTicker?.cancel()
             scanTicker = nil
         }
@@ -571,7 +633,6 @@ final class BleSensorDriver: NSObject, SensorDriver {
     private var wantsScan = false
     /// Every sensor the scan reported, to connect to the one picked.
     private var seen: [UUID: CBPeripheral] = [:]
-    private var scanTimeout: Task<Void, Never>?
     private var connectTimeout: Task<Void, Never>?
 
     init(service: SensorService) {
@@ -619,14 +680,8 @@ final class BleSensorDriver: NSObject, SensorDriver {
             // only while searching.
             central.scanForPeripherals(withServices: [kServiceUuid],
                                        options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
-            // If the scan window closes without a hit, say so instead of
-            // hanging. With sensors listed the user is choosing: keep going.
-            scanTimeout?.cancel()
-            scanTimeout = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(16))
-                guard let self, !Task.isCancelled else { return }
-                if self.service?.scanTimedOut() == true { self.central?.stopScan() }
-            }
+            // The service times the search from here ("Sensor no encontrado").
+            service?.scanStarted()
         @unknown default:
             return
         }
@@ -634,7 +689,6 @@ final class BleSensorDriver: NSObject, SensorDriver {
 
     func connect(to id: UUID) {
         guard status == .scanning, let peripheral = seen[id] else { return }
-        scanTimeout?.cancel()
         central?.stopScan()
         connectTo(peripheral)
     }
@@ -661,7 +715,6 @@ final class BleSensorDriver: NSObject, SensorDriver {
 
     func cancel() {
         wantsScan = false
-        scanTimeout?.cancel()
         connectTimeout?.cancel()
         central?.stopScan()
         if let peripheral { central?.cancelPeripheralConnection(peripheral) }
@@ -733,7 +786,8 @@ extension BleSensorDriver: CBCentralManagerDelegate, CBPeripheralDelegate {
     nonisolated func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral,
                                     error: Error?) {
         MainActor.assumeIsolated {
-            guard status == .connecting else { return }
+            // A sensor left behind by "Cambiar de sensor" says nothing here.
+            guard status == .connecting, peripheral.identifier == self.peripheral?.identifier else { return }
             fail(error?.localizedDescription ?? "No se pudo conectar con el sensor.")
         }
     }
@@ -741,6 +795,8 @@ extension BleSensorDriver: CBCentralManagerDelegate, CBPeripheralDelegate {
     nonisolated func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral,
                                     error: Error?) {
         MainActor.assumeIsolated {
+            // The old sensor's late goodbye must not drop the new link.
+            guard peripheral.identifier == self.peripheral?.identifier else { return }
             stateCharacteristic = nil
             controlCharacteristic = nil
             analysisCharacteristic = nil
@@ -915,6 +971,7 @@ final class SimulatedSensorDriver: SensorDriver {
     func scan() {
         guard let service, !service.busy, !service.connected else { return }
         service.set(.scanning)
+        service.scanStarted()
         scanning?.cancel()
         scanning = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(600))
@@ -949,7 +1006,7 @@ final class SimulatedSensorDriver: SensorDriver {
         pending?.cancel()
         pending = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(900))
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, self.service?.status == .connecting else { return }
             self.service?.set(.ready)
             self.service?.setBattery(self.battery)
             if let fullId = sensor.fullId {

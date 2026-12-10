@@ -104,10 +104,15 @@ fabricante, compañía 0xFFFF de prueba), y el Device Information Service
 
 - La app se acuerda del último sensor conectado y se conecta solo a ese
   cuando lo ve. Sin ninguno recordado y con un solo sensor cerca, se conecta a
-  ese, como antes. Si hay varios (o el recordado no está), muestra la lista
-  ordenada por señal, con "Último usado" en el anterior.
-- **Cambiar de sensor:** Ajustes → Sensor → Cambiar de sensor. Desconecta,
-  olvida la preferencia y vuelve a buscar mostrando la lista.
+  ese, como antes. Si hay varios, muestra la lista ordenada por señal (el
+  orden queda fijo mientras está en pantalla), con "Último usado" en el
+  anterior. Si el recordado no aparece en 12 s, dice "No encontramos tu
+  sensor" y ofrece los otros, pero se sigue conectando solo si aparece.
+- **Cambiar de sensor:** Ajustes → Sensor → Cambiar de sensor. Desconecta y
+  vuelve a buscar mostrando la lista; el elegido reemplaza al recordado al
+  conectarse (si se cancela, queda el anterior).
+- Salir de la pantalla del sensor detiene la búsqueda. Sin ningún sensor a la
+  vista durante 16 s: "Sensor no encontrado".
 - El firmware anterior sigue apareciendo, como "RepCounter (sin ID)"; se
   recuerda por el UUID que iOS le da en este teléfono.
 - La píldora del sensor dice "Sensor XXXX" mientras está conectado; el número
