@@ -37,6 +37,8 @@ class User(Model):
     email: str
     has_password: bool
     has_google: bool
+    # Modo entrenador activado (PATCH /me).
+    is_trainer: bool = False
     created_at: datetime
 
 
@@ -78,7 +80,11 @@ class ResetPasswordIn(Model):
 
 
 class UpdateMeIn(Model):
-    name: Name
+    # Los dos son opcionales; lo que no venga no cambia.
+    name: Name | None = None
+    # Desactivarlo termina los vínculos con sus clientes y anula sus
+    # invitaciones pendientes.
+    is_trainer: bool | None = None
 
 
 class ChangePasswordIn(Model):
@@ -200,6 +206,11 @@ class Routine(Model):
     updated_at: datetime
     # Presente cuando la rutina se borró: el teléfono debe quitarla.
     deleted_at: datetime | None
+    # Entrenador que la asignó o editó; mientras el vínculo siga activo el
+    # cliente no puede editarla ni borrarla. Solo lectura.
+    assigned_by: UUID | None = None
+    # Plantilla del entrenador de la que se copió. Solo lectura.
+    source_routine_id: UUID | None = None
 
 
 class RoutineWriteResult(Model):
@@ -271,6 +282,8 @@ class Session(Model):
     # Solo en la sincronización: la sesión se borró y la app debe quitarla.
     deleted_at: datetime | None
     volume_kg: float
+    # Entrenador que la grabó para el cliente; null si la grabó el cliente.
+    recorded_by: UUID | None = None
     sets: list[SetRecord]
 
 
@@ -377,3 +390,51 @@ class Progress(Model):
     average: float | None
     # Último punto menos el primero del periodo.
     change: float | None
+
+
+# --- Entrenador -------------------------------------------------------------
+
+
+class Person(Model):
+    id: UUID
+    name: str
+
+
+class InvitationCreated(Model):
+    id: UUID
+    # Solo se muestra aquí: el servidor guarda únicamente su hash.
+    code: str
+    url: str
+    expires_at: datetime
+
+
+class Invitation(Model):
+    id: UUID
+    created_at: datetime
+    expires_at: datetime
+
+
+class InvitationPreview(Model):
+    trainer: Person
+
+
+class TrainerClient(Model):
+    id: UUID
+    name: str
+    linked_at: datetime
+    last_session_at: datetime | None
+    sessions_this_week: int
+
+
+class MyTrainer(Model):
+    id: UUID
+    name: str
+    linked_at: datetime
+
+
+class AssignRoutineIn(Model):
+    # Rutina del entrenador que se copia.
+    template_id: UUID
+    # Id de la copia, generado por el teléfono: repetir la petición con el
+    # mismo newId devuelve la copia ya hecha.
+    new_id: UUID

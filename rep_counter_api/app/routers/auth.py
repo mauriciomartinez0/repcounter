@@ -39,6 +39,7 @@ def user_out(row: dict) -> User:
         email=row["email"],
         has_password=row["password_hash"] is not None,
         has_google=row["google_sub"] is not None,
+        is_trainer=row["is_trainer"],
         created_at=row["created_at"],
     )
 

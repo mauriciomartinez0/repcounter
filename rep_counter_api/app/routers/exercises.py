@@ -1,6 +1,8 @@
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 from fastapi import APIRouter, Header, Response, status
+from psycopg import AsyncConnection
 
 from app.deps import Conn, CurrentUser
 from app.errors import ApiError
@@ -24,7 +26,7 @@ SELECT e.*,
 """
 
 
-async def _exercise_exists(conn: Conn, exercise_id: str) -> None:
+async def _exercise_exists(conn: AsyncConnection, exercise_id: str) -> None:
     cur = await conn.execute("SELECT 1 FROM exercises WHERE id = %s", (exercise_id,))
     if await cur.fetchone() is None:
         raise ApiError(404, "unknown_exercise", "Ese ejercicio no existe.")
@@ -105,14 +107,15 @@ _METRIC_SQL = {
 _RANGE_DAYS = {ProgressRange.weeks4: 28, ProgressRange.weeks12: 84, ProgressRange.all: None}
 
 
-@router.get("/exercises/{exercise_id}/progress", tags=["progreso"])
-async def progress(
+async def compute_progress(
+    conn: AsyncConnection,
+    owner_id: UUID,
     exercise_id: str,
-    user: CurrentUser,
-    conn: Conn,
-    metric: Metric = Metric.weight,
-    range: ProgressRange = ProgressRange.weeks12,
+    metric: Metric,
+    range: ProgressRange,
 ) -> Progress:
+    """Progreso de `owner_id` (el usuario o, desde las rutas del entrenador,
+    su cliente)."""
     await _exercise_exists(conn, exercise_id)
     days = _RANGE_DAYS[range]
     since = datetime.now(UTC) - timedelta(days=days) if days else None
@@ -122,13 +125,14 @@ async def progress(
           FROM set_records r
           JOIN workout_sessions s ON s.id = r.session_id
          WHERE s.user_id = %(user)s
+           AND s.deleted_at IS NULL
            AND r.exercise_id = %(exercise)s
            AND (%(since)s::timestamptz IS NULL OR s.started_at >= %(since)s)
          GROUP BY s.id, s.started_at
         HAVING {_METRIC_SQL[metric]} IS NOT NULL
          ORDER BY s.started_at
         """,
-        {"user": user["id"], "exercise": exercise_id, "since": since},
+        {"user": owner_id, "exercise": exercise_id, "since": since},
     )
     points = [ProgressPoint(**r) for r in await cur.fetchall()]
     return Progress(
@@ -142,3 +146,14 @@ async def progress(
         average=sum(p.value for p in points) / len(points) if points else None,
         change=points[-1].value - points[0].value if len(points) > 1 else None,
     )
+
+
+@router.get("/exercises/{exercise_id}/progress", tags=["progreso"])
+async def progress(
+    exercise_id: str,
+    user: CurrentUser,
+    conn: Conn,
+    metric: Metric = Metric.weight,
+    range: ProgressRange = ProgressRange.weeks12,
+) -> Progress:
+    return await compute_progress(conn, user["id"], exercise_id, metric, range)
