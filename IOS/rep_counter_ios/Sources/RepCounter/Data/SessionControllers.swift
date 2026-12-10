@@ -60,6 +60,12 @@ final class AuthController {
         }
     }
 
+    /// A profile the server sent back after changing it (trainer mode).
+    func apply(_ profile: UserProfile) {
+        guard profile.id == user?.id else { return }
+        setUser(profile)
+    }
+
     private func validate(_ email: String, _ password: String, newPassword: Bool = false) throws {
         let pattern = #"^[^@\s]+@[^@\s]+\.[^@\s]+$"#
         if email.trimmed.range(of: pattern, options: .regularExpression) == nil {

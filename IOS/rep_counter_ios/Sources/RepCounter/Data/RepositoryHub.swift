@@ -31,14 +31,27 @@ final class RepositoryHub {
     /// while building their body (see `repository(for:)`), and each
     /// repository is observable on its own.
     @ObservationIgnored private var clients: [String: GymRepository] = [:]
-    /// Empty stand-ins for clients asked for while signed out.
+    /// Empty stand-ins for clients asked for while signed out, or no longer
+    /// linked.
     @ObservationIgnored private var placeholders: [String: GymRepository] = [:]
+    /// Clients the trainer lost access to since sign in. A screen still
+    /// asking for one gets an empty stand-in instead of a repository that
+    /// would only hear "not found" again.
+    @ObservationIgnored private var unlinked: Set<String> = []
+
+    /// A client's link ended (on the client's side, or from another phone)
+    /// and this phone's copy was deleted: `pending` changes were lost.
+    @ObservationIgnored var onClientGone: ((ClientRef, _ pending: Int) -> Void)?
+    /// The server refused a change because of who manages it; the message
+    /// says why (see GymRepository.onRefused).
+    @ObservationIgnored var onRefused: ((String) -> Void)?
 
     init(api: ApiClient, store: FileLocalStore, catalog: CatalogStore) {
         self.api = api
         self.store = store
         self.catalog = catalog
         me = GymRepository(api: api, store: store, catalog: catalog)
+        me.onRefused = { [weak self] in self?.onRefused?($0) }
     }
 
     /// The repository of `client`, or the user's own for nil. A client's is
@@ -48,7 +61,7 @@ final class RepositoryHub {
     /// act for, and the client gets an empty repository that saves nothing.
     func repository(for client: ClientRef?) -> GymRepository {
         guard let client else { return me }
-        guard let userId else {
+        guard let userId, !unlinked.contains(client.id) else {
             if let placeholder = placeholders[client.id] { return placeholder }
             let placeholder = GymRepository(api: api, store: store, catalog: catalog, owner: .client(client))
             placeholders[client.id] = placeholder
@@ -60,9 +73,51 @@ final class RepositoryHub {
 
     private func open(_ client: ClientRef, userId: String) -> GymRepository {
         let repo = GymRepository(api: api, store: store, catalog: catalog, owner: .client(client))
+        repo.onRefused = { [weak self] in self?.onRefused?($0) }
+        repo.onClientGone = { [weak self] repo in
+            guard let self, let ref = repo.client else { return }
+            let pending = repo.pendingChanges
+            forgetClient(ref)
+            onClientGone?(ref, pending)
+        }
         clients[client.id] = repo
         repo.switchUser(userId)
         return repo
+    }
+
+    /// The link with `client` ended: deletes this phone's copy of the
+    /// client's data, pending changes included (the server would refuse
+    /// them), and stops asking the server about the client.
+    func forgetClient(_ client: ClientRef) {
+        if let repo = clients.removeValue(forKey: client.id) {
+            repo.discardUserData()
+        } else if let userId {
+            store.deleteAll("users/\(userId)/clients/\(client.id)")
+        }
+        unlinked.insert(client.id)
+    }
+
+    /// Every link ended (trainer mode turned off): deletes the copies of all
+    /// the clients.
+    func forgetAllClients() {
+        for repo in clients.values { repo.discardUserData() }
+        unlinked.formUnion(clients.keys)
+        clients = [:]
+        if let userId { store.deleteAll("users/\(userId)/clients") }
+    }
+
+    /// Clients linked again (a new invitation accepted): their screens can
+    /// load them as usual.
+    func relink(_ ids: [String]) {
+        for id in ids where unlinked.contains(id) {
+            unlinked.remove(id)
+            placeholders.removeValue(forKey: id)
+        }
+    }
+
+    /// Changes of `client` not yet on the server.
+    func pendingChanges(of client: ClientRef) -> Int {
+        clients[client.id]?.pendingChanges ?? 0
     }
 
     /// Repositories of the clients open since sign in.
@@ -118,6 +173,7 @@ final class RepositoryHub {
         for repo in clients.values { repo.discardUserData() }
         clients = [:]
         placeholders = [:]
+        unlinked = []
         // The clients' folders are inside the user's. From here on nothing
         // can be created in them while the sign out finishes.
         me.discardUserData()
@@ -129,5 +185,6 @@ final class RepositoryHub {
         for repo in clients.values { repo.switchUser(nil) }
         clients = [:]
         placeholders = [:]
+        unlinked = []
     }
 }
