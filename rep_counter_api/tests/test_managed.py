@@ -1,6 +1,8 @@
 """Clientes administrados (sin la app) y reclamar la cuenta."""
 
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
 import pytest
@@ -444,3 +446,117 @@ def test_managed_users_cannot_log_in_or_reset_password(client, trainer):
 
     token, _ = create_access_token(uuid.UUID(cid))
     assert client.get("/me", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+
+
+# --- Revisión: sincronización, carreras y bordes ------------------------------
+
+
+def test_sync_pages_never_split_a_group_with_the_same_time(client, user):
+    from app.routers.sessions import SYNC_PAGE
+
+    total = SYNC_PAGE + 50
+    for _ in range(0, total, 50):
+        batch = [make_session() for _ in range(50)]
+        r = client.post("/sessions/batch", headers=user, json={"sessions": batch})
+        assert {x["status"] for x in r.json()["results"]} == {"created"}
+    # Todas con la misma hora: un UPDATE usa el mismo now() en cada fila.
+    sql("UPDATE workout_sessions SET title = 'Igual'")
+    assert sql("SELECT count(DISTINCT updated_at) FROM workout_sessions") == [(1,)]
+
+    since, seen, calls = "2000-01-01T00:00:00Z", set(), 0
+    while True:
+        calls += 1
+        assert calls <= 5, "la sincronización no avanza"
+        body = client.get("/sessions/sync", headers=user, params={"since": since}).json()
+        seen |= {s["id"] for s in body["sessions"]}
+        since = body["serverTime"]
+        if not body["hasMore"]:
+            break
+    assert len(seen) == total and calls == 2
+
+
+def test_accept_gives_moved_rows_fresh_distinct_times(client, trainer):
+    cid = create(client, trainer)
+    with_history(client, trainer, cid)
+    client.post(f"{base(cid)}/sessions/batch", headers=trainer,
+                json={"sessions": [make_session() for _ in range(3)]})
+    code = claim_code(client, trainer, cid)["code"]
+    ana = auth(register(client, email="ana@correo.com", name="Ana"))
+    # El teléfono de Ana ya sincronizó justo antes de aceptar.
+    since = client.get("/sessions/sync", headers=ana,
+                       params={"since": "2000-01-01T00:00:00Z"}).json()["serverTime"]
+    routines_since = client.get("/routines", headers=ana).json()["serverTime"]
+    assert client.post(f"/claims/{code}/accept", headers=ana).status_code == 200
+
+    assert sql("SELECT count(DISTINCT updated_at), count(*) FROM workout_sessions") == [(4, 4)]
+    sync = client.get("/sessions/sync", headers=ana, params={"since": since}).json()
+    assert len(sync["sessions"]) == 4
+    routines = client.get("/routines", headers=ana, params={"since": routines_since}).json()
+    assert len(routines["routines"]) == 1
+
+
+def test_delete_moved_client_says_where_it_went(client, trainer):
+    cid = create(client, trainer)
+    code = claim_code(client, trainer, cid)["code"]
+    ana = auth(register(client, email="ana@correo.com", name="Ana"))
+    client.post(f"/claims/{code}/accept", headers=ana)
+    r = client.delete(base(cid), headers=trainer)
+    assert r.status_code == 410 and err(r) == "client_moved"
+    assert r.json()["error"]["clientId"] == me(client, ana)["id"]
+    # Nada cambió: Ana sigue vinculada.
+    assert len(client.get("/trainer/clients", headers=trainer).json()) == 1
+    # Un id que no existe sigue respondiendo 204.
+    assert client.delete(base(uuid.uuid4()), headers=trainer).status_code == 204
+
+
+def test_delete_racing_register_with_claim_ends_the_link_instead(client, trainer):
+    cid = create(client, trainer)
+    _, sid = with_history(client, trainer, cid)
+    code = claim_code(client, trainer, cid)["code"]
+    # Un registro con el código, a medias: ya bloqueó el código y al cliente.
+    with psycopg.connect(TEST_URL) as tx:
+        tx.execute("SELECT 1 FROM client_claims FOR UPDATE")
+        tx.execute(
+            "UPDATE users SET email = 'luis@correo.com', password_hash = 'x', managed_by = NULL"
+            " WHERE id = %s", (cid,))
+        tx.execute("UPDATE client_claims SET used_at = now(), used_by = %s", (cid,))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            deleting = pool.submit(client.delete, base(cid), headers=trainer)
+            time.sleep(0.5)
+            assert not deleting.done()
+            tx.commit()
+            assert deleting.result().status_code == 204
+    assert sql("SELECT 1 FROM users WHERE id = %s", (cid,)) == [(1,)]
+    assert sql("SELECT 1 FROM workout_sessions WHERE id = %s", (sid,)) == [(1,)]
+    assert sql("SELECT used_by FROM client_claims") == [(uuid.UUID(cid),)]
+    assert sql("SELECT 1 FROM trainer_clients WHERE ended_at IS NULL") == []
+    assert err(client.get(f"/claims/{code}")) == "claim_used"
+
+
+def test_simultaneous_claim_codes_never_fail(client, trainer):
+    cid = create(client, trainer)
+    for _ in range(5):
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            responses = list(pool.map(
+                lambda _: client.post(f"{base(cid)}/claim-code", headers=trainer), range(6)))
+        assert [r.status_code for r in responses] == [201] * 6
+        assert sql("SELECT count(*) FROM client_claims WHERE used_at IS NULL") == [(1,)]
+    live = [r.json()["code"] for r in responses
+            if client.get(f"/claims/{r.json()['code']}").status_code == 200]
+    assert len(live) == 1
+
+
+def test_repeat_accept_after_trainer_mode_off(client, trainer):
+    cid = create(client, trainer)
+    with_history(client, trainer, cid)
+    code = claim_code(client, trainer, cid)["code"]
+    ana = auth(register(client, email="ana@correo.com", name="Ana"))
+    first = client.post(f"/claims/{code}/accept", headers=ana)
+    assert first.status_code == 200
+    client.patch("/me", headers=trainer, json={"isTrainer": False})
+    again = client.post(f"/claims/{code}/accept", headers=ana)
+    assert again.status_code == 200 and again.json() == first.json()
+    # Para cualquier otra cuenta, el código queda dormido como siempre.
+    other = auth(register(client, email="otro@correo.com", name="Otro"))
+    r = client.post(f"/claims/{code}/accept", headers=other)
+    assert r.status_code == 404 and err(r) == "claim_not_found"

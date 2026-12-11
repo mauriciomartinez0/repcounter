@@ -164,9 +164,14 @@ con otro prefijo que el de invitación: uno no sirve por el otro.
 - Borrar la cuenta del entrenador borra a sus administrados con sus datos.
 - Tras aceptar un reclamo desde una cuenta existente, `/trainer/clients/{idViejo}/...`
   responde `410 {"error": {"code": "client_moved", "clientId": "<id nuevo>", "name": "..."}}`
-  (mientras el vínculo con el id nuevo siga activo; si no, `404`). Las sesiones
-  conservan su id: reintentar subirlas a `/trainer/clients/{idNuevo}/sessions`
-  responde `200 duplicate`.
+  (mientras el vínculo con el id nuevo siga activo; si no, `404`), también
+  `DELETE /trainer/clients/{idViejo}`. Las sesiones conservan su id:
+  reintentar subirlas a `/trainer/clients/{idNuevo}/sessions` responde
+  `200 duplicate`. Lo movido llega a los teléfonos de quien aceptó por la
+  sincronización normal (cada fila con una hora nueva).
+- Si el entrenador borra a un administrado justo cuando este se registra con
+  su código, gana el registro: se termina el vínculo como con un invitado y
+  los datos se quedan.
 - Ninguna ruta de acceso (login, Google, contraseña olvidada, refresh) encuentra
   a un administrado.
 

@@ -48,13 +48,18 @@ def normalize(code: str) -> str:
     return "".join(c for c in code.upper() if c.isalnum())
 
 
-async def _find(conn: AsyncConnection, code: str, lock: bool = False) -> dict:
+async def _find(
+    conn: AsyncConnection, code: str, lock: bool = False, any_trainer: bool = False
+) -> dict:
     """El código con los nombres del entrenador y del cliente. 404 si no
     existe, si se anuló o si quien lo creó ya no es entrenador (vuelve a
     servir si reactiva el modo entrenador y no venció).
 
     Con `lock`, bloquea en modo compartido la fila del entrenador (así no
-    desactiva el modo entrenador a la mitad) y después el código."""
+    desactiva el modo entrenador a la mitad) y después el código.
+
+    Con `any_trainer`, no exige que siga siendo entrenador (quien llama lo
+    revisa después)."""
     code_hash = hash_claim_code(normalize(code))
     if lock:
         await conn.execute(
@@ -77,7 +82,7 @@ async def _find(conn: AsyncConnection, code: str, lock: bool = False) -> dict:
         (code_hash,),
     )
     claim = await cur.fetchone()
-    if claim is None or not claim["is_trainer"]:
+    if claim is None or not (any_trainer or claim["is_trainer"]):
         raise ApiError(404, "claim_not_found", "Ese código no existe.")
     return claim
 
@@ -202,10 +207,8 @@ async def accept_claim(code: Code, user: CurrentUser, conn: Conn) -> ClaimAccept
         """,
         (code_hash, code_hash),
     )
-    claim = await _find(conn, code, lock=True)
+    claim = await _find(conn, code, lock=True, any_trainer=True)
     trainer = Person(id=claim["trainer_id"], name=claim["trainer_name"])
-    if claim["trainer_id"] == me:
-        raise ApiError(422, "own_claim", "No puedes reclamar a tu propio cliente.")
     if claim["used_at"] is not None and claim["used_by"] == me:
         cur = await conn.execute(
             "SELECT * FROM client_moves WHERE claim_id = %s AND new_id = %s",
@@ -218,16 +221,26 @@ async def accept_claim(code: Code, user: CurrentUser, conn: Conn) -> ClaimAccept
                 moved_routines=move["moved_routines"],
                 moved_sessions=move["moved_sessions"],
             )
+    # El reintento responde igual aunque el entrenador haya apagado el modo
+    # entrenador entretanto; un código sin usar, no.
+    if not claim["is_trainer"]:
+        raise ApiError(404, "claim_not_found", "Ese código no existe.")
+    if claim["trainer_id"] == me:
+        raise ApiError(422, "own_claim", "No puedes reclamar a tu propio cliente.")
     _ensure_usable(claim)
     await _lock_managed(conn, claim)
     old = claim["client_id"]
 
     # Las sesiones referencian (user_id, routine_id): se cambia el dueño de
     # las dos tablas y la llave se revisa al final (ver 012_managed_clients.sql).
+    # updated_at = clock_timestamp(): cada fila con su propia hora, posterior a
+    # la espera de los bloqueos, para que la sincronización por páginas avance
+    # y el teléfono de quien acepta las reciba (ver 013_explicit_updated_at.sql).
     await conn.execute("SET CONSTRAINTS workout_sessions_user_id_routine_id_fkey DEFERRED")
     cur = await conn.execute(
         """
-        WITH moved AS (UPDATE routines SET user_id = %s WHERE user_id = %s RETURNING deleted_at)
+        WITH moved AS (UPDATE routines SET user_id = %s, updated_at = clock_timestamp()
+           WHERE user_id = %s RETURNING deleted_at)
         SELECT count(*) FILTER (WHERE deleted_at IS NULL) AS n FROM moved
         """,
         (me, old),
@@ -237,7 +250,8 @@ async def accept_claim(code: Code, user: CurrentUser, conn: Conn) -> ClaimAccept
     cur = await conn.execute(
         """
         WITH moved AS (
-          UPDATE workout_sessions SET user_id = %s WHERE user_id = %s RETURNING deleted_at
+          UPDATE workout_sessions SET user_id = %s, updated_at = clock_timestamp()
+           WHERE user_id = %s RETURNING deleted_at
         )
         SELECT count(*) FILTER (WHERE deleted_at IS NULL) AS n FROM moved
         """,

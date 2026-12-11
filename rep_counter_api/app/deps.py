@@ -79,27 +79,34 @@ async def client_scope(cid: UUID, user: CurrentUser, conn: Conn) -> Scope:
         )
         if await cur.fetchone() is not None:
             return Scope(owner_id=cid, trainer_id=user["id"])
-        cur = await conn.execute(
-            """
-            SELECT m.new_id, u.name
-              FROM client_moves m
-              JOIN users u ON u.id = m.new_id
-              JOIN trainer_clients l
-                ON l.trainer_id = m.trainer_id AND l.client_id = m.new_id AND l.ended_at IS NULL
-             WHERE m.old_id = %s AND m.trainer_id = %s
-            """,
-            (cid, user["id"]),
-        )
-        moved = await cur.fetchone()
-        if moved is not None:
-            raise ApiError(
-                410,
-                "client_moved",
-                "Este cliente ahora usa su propia cuenta.",
-                clientId=str(moved["new_id"]),
-                name=moved["name"],
-            )
+        await raise_if_moved(conn, cid, user["id"])
     raise ApiError(404, "client_not_found", "Ese cliente no existe.")
+
+
+async def raise_if_moved(conn: AsyncConnection, cid: UUID, trainer_id: UUID) -> None:
+    """410 `client_moved` si `cid` era un cliente administrado de este
+    entrenador que se movió a una cuenta existente y el vínculo con esa cuenta
+    sigue activo."""
+    cur = await conn.execute(
+        """
+        SELECT m.new_id, u.name
+          FROM client_moves m
+          JOIN users u ON u.id = m.new_id
+          JOIN trainer_clients l
+            ON l.trainer_id = m.trainer_id AND l.client_id = m.new_id AND l.ended_at IS NULL
+         WHERE m.old_id = %s AND m.trainer_id = %s
+        """,
+        (cid, trainer_id),
+    )
+    moved = await cur.fetchone()
+    if moved is not None:
+        raise ApiError(
+            410,
+            "client_moved",
+            "Este cliente ahora usa su propia cuenta.",
+            clientId=str(moved["new_id"]),
+            name=moved["name"],
+        )
 
 
 OwnScope = Annotated[Scope, Depends(own_scope)]

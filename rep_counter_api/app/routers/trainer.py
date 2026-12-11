@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import APIRouter, Depends, Path, Query, Response, status
 from psycopg import AsyncConnection
 
-from app.deps import ClientScope, Conn, CurrentUser, Trainer
+from app.deps import ClientScope, Conn, CurrentUser, Trainer, raise_if_moved
 from app.errors import ApiError
 from app.ratelimit import limit
 from app.routers import claims, routines, sessions
@@ -332,9 +332,18 @@ async def create_claim_code(scope: ClientScope, conn: Conn) -> ClaimCreated:
     """Código para que el cliente administrado reclame su cuenta al descargar
     la app. Vence en 7 días y sirve una vez; crear otro anula el anterior. El
     código solo aparece en esta respuesta: el servidor guarda su hash."""
-    # Primero se anula el anterior (bloquea su fila: si alguien lo está usando
-    # justo ahora, se espera a que termine) y después se revisa que el cliente
-    # siga siendo administrado.
+    # Dos pedidos a la vez para el mismo cliente se turnan (si no, los dos
+    # insertarían un código pendiente y uno chocaría con el índice único). Es
+    # un candado aparte, y no el de la fila del cliente, porque registrarse con
+    # un código bloquea primero el código y después al cliente: tomarlos al
+    # revés aquí podría trabar las dos peticiones.
+    await conn.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('claim-code:' || %s::text, 0))",
+        (scope.owner_id,),
+    )
+    # Después se anula el anterior (bloquea su fila: si alguien lo está usando
+    # justo ahora, se espera a que termine) y al final se revisa que el
+    # cliente siga siendo administrado.
     await conn.execute(
         "DELETE FROM client_claims WHERE client_id = %s AND used_at IS NULL",
         (scope.owner_id,),
@@ -363,9 +372,12 @@ async def end_client(cid: UUID, user: CurrentUser, conn: Conn) -> None:
     """Cliente invitado: termina el vínculo. Las rutinas y sesiones que
     escribió el entrenador se quedan en la cuenta del cliente.
 
-    Cliente administrado: lo BORRA con todos sus datos.
+    Cliente administrado: lo BORRA con todos sus datos. Si justo lo reclamó
+    con una cuenta nueva, ya no es administrado: se termina el vínculo como
+    con un invitado y sus datos se quedan.
 
-    Idempotente."""
+    Idempotente, salvo con el id viejo de un cliente que se movió a una
+    cuenta existente: 410 `client_moved`, como las demás rutas."""
     # Mismo orden de bloqueos que al aceptar un reclamo (app/routers/claims.py):
     # vínculo, códigos, usuario.
     cur = await conn.execute(
@@ -378,12 +390,26 @@ async def end_client(cid: UUID, user: CurrentUser, conn: Conn) -> None:
         {"me": user["id"], "client": cid},
     )
     link = await cur.fetchone()
-    if link is not None and link["managed"]:
-        await conn.execute("DELETE FROM client_claims WHERE client_id = %s", (cid,))
-        await conn.execute(
-            "DELETE FROM users WHERE id = %s AND managed_by = %s", (cid, user["id"])
-        )
+    if link is None:
+        if user["is_trainer"]:
+            await raise_if_moved(conn, cid, user["id"])
         return
+    if link["managed"]:
+        # Primero los códigos pendientes (si alguien se está registrando con
+        # uno, se espera a que termine) y después se vuelve a leer al cliente,
+        # ya bloqueado: un registro que terminó entretanto lo dejó sin
+        # managed_by.
+        await conn.execute(
+            "DELETE FROM client_claims WHERE client_id = %s AND used_at IS NULL", (cid,)
+        )
+        cur = await conn.execute(
+            "SELECT managed_by = %s AS managed FROM users WHERE id = %s FOR UPDATE",
+            (user["id"], cid),
+        )
+        row = await cur.fetchone()
+        if row is not None and row["managed"]:
+            await conn.execute("DELETE FROM users WHERE id = %s", (cid,))
+            return
     await conn.execute(
         """
         UPDATE trainer_clients SET ended_at = GREATEST(now(), linked_at), ended_by = %(me)s
