@@ -163,8 +163,9 @@ private func mergeClaim(code: String, preview: ClaimPreview, trainer: TrainerCon
     let n = preview.sessions
     guard let ok = await ask(
         title: "\(preview.trainerName) registró tu entrenamiento",
-        message: "Se agregará a tu cuenta: \(sessionsText(n)) y sus rutinas. \(preview.trainerName) quedará "
-            + "como tu entrenador; puedes desvincularlo cuando quieras en Ajustes.",
+        message: "Se agregará a tu cuenta: \(sessionsText(n)) y sus rutinas.\n\n\(preview.trainerName) quedará "
+            + "vinculado a tu cuenta y podrá ver todo tu historial, no solo estas sesiones. "
+            + "Puedes desvincularte cuando quieras en Ajustes.",
         confirmLabel: "Agregar a mi cuenta",
         cancelLabel: "Ahora no"
     ) else { return }

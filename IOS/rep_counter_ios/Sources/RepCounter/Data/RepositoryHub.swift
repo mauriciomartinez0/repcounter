@@ -43,6 +43,8 @@ final class RepositoryHub {
     /// Their copies (clients without the app, with what is pending) stay on
     /// this phone until trainer mode is on again.
     @ObservationIgnored private(set) var clientsPaused = false
+    /// Clients revived and synced again in the last minute (see reviveClient).
+    @ObservationIgnored private var revivedRecently: Set<String> = []
 
     /// A client's link ended (on the client's side, or from another phone).
     /// The client's repository stopped syncing but keeps its copy until
@@ -169,8 +171,18 @@ final class RepositoryHub {
             clients.removeValue(forKey: client.id)
             repo.switchUser(nil)
         } else {
-            // Same instance: screens that hold it keep saving to it.
+            // Same instance: screens that hold it keep saving to it. One
+            // sync now, so what waits goes up without another change.
+            // At most once a minute: a server that keeps answering "not
+            // found" while listing the client must not loop.
             repo.clearClientGone()
+            guard !revivedRecently.contains(client.id) else { return }
+            revivedRecently.insert(client.id)
+            Task { [weak self] in
+                await repo.sync()
+                try? await Task.sleep(for: .seconds(60))
+                self?.revivedRecently.remove(client.id)
+            }
         }
     }
 
