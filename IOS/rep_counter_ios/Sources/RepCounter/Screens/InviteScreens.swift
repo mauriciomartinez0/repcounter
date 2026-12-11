@@ -233,13 +233,14 @@ func acceptInvitation(code: String, trainer: TrainerController) async {
         failed(error)
         return
     }
-    let ok = await confirm(
+    // Closed without choosing: kept for later. "Ahora no": forgotten.
+    guard let ok = await ask(
         title: "\(who.name) quiere ser tu entrenador",
         message: "Podrá ver tu historial y tu progreso, registrar entrenamientos por ti y asignarte rutinas. "
             + "Puedes desvincularlo cuando quieras en Ajustes.",
         confirmLabel: "Aceptar",
         cancelLabel: "Ahora no"
-    )
+    ) else { return }
     guard ok else { return done() }
     do {
         _ = try await trainer.acceptInvitation(code)

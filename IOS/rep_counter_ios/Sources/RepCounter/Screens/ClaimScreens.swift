@@ -30,8 +30,8 @@ func useTrainerCode(_ code: String, trainer: TrainerController, signedIn: Bool) 
         showMessage(TrainerController.message(error))
         return
     }
-    trainer.offeringClaim = true
-    defer { trainer.offeringClaim = false }
+    trainer.offeringCode = true
+    defer { trainer.offeringCode = false }
     if signedIn {
         await mergeClaim(code: code, preview: preview, trainer: trainer)
     } else {
@@ -41,32 +41,66 @@ func useTrainerCode(_ code: String, trainer: TrainerController, signedIn: Bool) 
     }
 }
 
-/// The pending claim (from a link, or typed signed out), when it can be
-/// offered: signed out, explained once on the login screen; signed in,
-/// offered to add to the account.
+/// The codes waiting (a claim, from a link or typed signed out; an
+/// invitation, from a link), offered one after the other: a dialog never
+/// replaces another, which would count as declining it.
+///
+/// The claim goes first: signed out, explained once on the login screen;
+/// signed in, offered to add to the account. Then the invitation, signed in.
 @MainActor
-func offerPendingClaim(trainer: TrainerController, auth: AuthController) {
-    guard let code = trainer.pendingClaim, !trainer.offeringClaim else { return }
-    if !auth.signedIn {
-        guard !trainer.claimIntroShown, Router.shared.root == .login else { return }
-        trainer.claimIntroShown = true
-    }
+func offerPendingCodes(trainer: TrainerController, auth: AuthController) {
+    guard !trainer.offeringCode else { return }
     let signedIn = auth.signedIn
-    trainer.offeringClaim = true
+    let claimReady = trainer.pendingClaim != nil
+        && (signedIn || (!trainer.claimIntroShown && Router.shared.root == .login))
+    let inviteReady = signedIn && trainer.pendingCode != nil
+    guard claimReady || inviteReady else { return }
+    trainer.offeringCode = true
     Task {
-        defer { trainer.offeringClaim = false }
-        let preview: ClaimPreview
-        do {
-            preview = try await trainer.previewClaim(code)
-        } catch {
-            claimFailed(error, code: code, trainer: trainer)
-            return
+        defer { trainer.offeringCode = false }
+        if claimReady, let code = trainer.pendingClaim {
+            if !signedIn { trainer.claimIntroShown = true }
+            await offerClaim(code: code, signedIn: signedIn, trainer: trainer)
         }
-        if signedIn {
-            await mergeClaim(code: code, preview: preview, trainer: trainer)
-        } else {
-            await introduceClaim(code: code, preview: preview, trainer: trainer)
+        // The code stays saved until it is accepted, declined or found to
+        // be useless; a network failure keeps it for later.
+        if auth.signedIn, let code = trainer.pendingCode {
+            await acceptInvitation(code: code, trainer: trainer)
         }
+    }
+}
+
+@MainActor
+private func offerClaim(code: String, signedIn: Bool, trainer: TrainerController) async {
+    let preview: ClaimPreview
+    do {
+        preview = try await trainer.previewClaim(code)
+    } catch {
+        claimFailed(error, code: code, trainer: trainer)
+        return
+    }
+    if signedIn {
+        await mergeClaim(code: code, preview: preview, trainer: trainer)
+    } else {
+        await introduceClaim(code: code, preview: preview, trainer: trainer)
+    }
+}
+
+/// Like `confirm`, but nil when the dialog was closed without choosing
+/// (another one took its place): a code offered that way is kept.
+@MainActor
+func ask(title: String, message: String, confirmLabel: String, cancelLabel: String) async -> Bool? {
+    await OverlayCenter.shared.dialog { finish in
+        AnyView(AppDialog(title: title, stacked: true) {
+            Text(message)
+                .font(.text(15))
+                .modifier(InkColor(\.ink2))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        } actions: {
+            PrimaryButton(confirmLabel, height: 44) { finish(true) }
+            SecondaryButton(cancelLabel, height: 44) { finish(false) }
+        })
     }
 }
 
@@ -127,13 +161,13 @@ private func mergeClaim(code: String, preview: ClaimPreview, trainer: TrainerCon
         if trainer.pendingClaim == code { trainer.clearPendingClaim() }
     }
     let n = preview.sessions
-    let ok = await confirm(
+    guard let ok = await ask(
         title: "\(preview.trainerName) registró tu entrenamiento",
         message: "Se agregará a tu cuenta: \(sessionsText(n)) y sus rutinas. \(preview.trainerName) quedará "
             + "como tu entrenador; puedes desvincularlo cuando quieras en Ajustes.",
         confirmLabel: "Agregar a mi cuenta",
         cancelLabel: "Ahora no"
-    )
+    ) else { return }
     guard ok else { return done() }
     do {
         try await trainer.acceptClaim(code)

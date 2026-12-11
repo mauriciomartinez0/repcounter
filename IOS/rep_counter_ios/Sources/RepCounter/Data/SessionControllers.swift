@@ -23,6 +23,9 @@ final class AuthController {
 
     /// The repository follows the signed-in user.
     @ObservationIgnored var onUserChanged: ((String?) -> Void)?
+    /// Every new profile (trainer mode may have changed), before
+    /// `onUserChanged` when the user changes too.
+    @ObservationIgnored var onProfileChanged: ((UserProfile) -> Void)?
 
     private(set) var user: UserProfile?
 
@@ -154,6 +157,7 @@ final class AuthController {
     private func setUser(_ profile: UserProfile) {
         let changed = profile.id != user?.id
         user = profile
+        onProfileChanged?(profile)
         if let data = try? JSONSerialization.data(withJSONObject: profile.toJSON()) {
             prefs.set(String(data: data, encoding: .utf8), forKey: Self.kUser)
         }

@@ -38,6 +38,11 @@ final class RepositoryHub {
     /// asking for one gets an empty stand-in instead of a repository that
     /// would only hear "not found" again.
     @ObservationIgnored private var unlinked: Set<String> = []
+    /// The user is not a trainer right now (trainer mode off): the server
+    /// answers no client route, so no client's repository opens or syncs.
+    /// Their copies (clients without the app, with what is pending) stay on
+    /// this phone until trainer mode is on again.
+    @ObservationIgnored private(set) var clientsPaused = false
 
     /// A client's link ended (on the client's side, or from another phone).
     /// The client's repository stopped syncing but keeps its copy until
@@ -69,7 +74,7 @@ final class RepositoryHub {
         guard let client else { return me }
         // Also a client just gone: its screens keep the same repository.
         if userId != nil, let cached = clients[client.id] { return cached }
-        guard let userId, !unlinked.contains(client.id) else {
+        guard let userId, !unlinked.contains(client.id), !clientsPaused else {
             if let placeholder = placeholders[client.id] { return placeholder }
             let placeholder = GymRepository(api: api, store: store, catalog: catalog, owner: .client(client))
             placeholders[client.id] = placeholder
@@ -136,13 +141,36 @@ final class RepositoryHub {
         Task { await target.refetchAll() }
     }
 
-    /// Trainer mode turned off: the clients without the app stay (their
-    /// copies too) but are not reachable until it is on again, so their
-    /// repositories stop.
-    func pauseClients(_ ids: Set<String>) {
-        for id in ids {
-            clients.removeValue(forKey: id)?.switchUser(nil)
-            placeholders.removeValue(forKey: id)
+    /// Follows whether `userId` is a trainer. Off: every client's
+    /// repository stops (its copy stays on disk). On again: the clients with
+    /// changes waiting open and sync. Before that user's data is loaded, it
+    /// only takes note.
+    func setClientsPaused(_ paused: Bool, for userId: String?) {
+        guard paused != clientsPaused else { return }
+        clientsPaused = paused
+        guard let userId, userId == self.userId else { return }
+        if paused {
+            dropClients()
+        } else {
+            placeholders = [:]
+            openClientsWithPendingChanges(userId)
+        }
+    }
+
+    /// The server said "not found" for a client this phone still knows as
+    /// one of the trainer's (a client without the app): not gone after all.
+    /// Its repository closes, keeping its copy, and opens again from disk
+    /// the next time it is asked for.
+    func reviveClient(_ client: ClientRef) {
+        unlinked.remove(client.id)
+        placeholders.removeValue(forKey: client.id)
+        guard let repo = clients[client.id] else { return }
+        if clientsPaused {
+            clients.removeValue(forKey: client.id)
+            repo.switchUser(nil)
+        } else {
+            // Same instance: screens that hold it keep saving to it.
+            repo.clearClientGone()
         }
     }
 
@@ -158,19 +186,15 @@ final class RepositoryHub {
         unlinked.insert(client.id)
     }
 
-    /// Every link ended (trainer mode turned off): deletes the copies of all
-    /// the clients but `keeping` (clients without the app, which stay).
-    func forgetAllClients(keeping: Set<String> = []) {
-        guard keeping.isEmpty else {
-            pauseClients(keeping)
-            for (id, repo) in clients { repo.discardUserData(); unlinked.insert(id) }
-            clients = [:]
-            if let userId {
-                let base = "users/\(userId)/clients"
-                for id in store.folders(base) where !keeping.contains(id) { store.deleteAll("\(base)/\(id)") }
-            }
-            return
-        }
+    /// Links ended (trainer mode turned off): deletes the copies of these
+    /// clients, the ones known to have the app. Any other copy (a client
+    /// without the app, or one whose kind is unknown) stays.
+    func forgetClients(_ ids: Set<String>) {
+        for id in ids { forgetClient(ClientRef(id: id, name: "")) }
+    }
+
+    /// Every link ended: deletes the copies of all the clients.
+    func forgetAllClients() {
         for repo in clients.values { repo.discardUserData() }
         unlinked.formUnion(clients.keys)
         clients = [:]
@@ -208,7 +232,17 @@ final class RepositoryHub {
 
     /// Changes not yet on the server, the clients' included.
     var pendingChanges: Int {
-        me.pendingChanges + clients.values.reduce(0) { $0 + $1.pendingChanges }
+        me.pendingChanges + clients.values.reduce(0) { $0 + $1.pendingChanges } + pausedPendingChanges
+    }
+
+    /// Trainer mode off: what waits in the copies of clients without the
+    /// app, which no repository holds now (signing out would delete it).
+    private var pausedPendingChanges: Int {
+        guard clientsPaused, let userId else { return 0 }
+        let base = "users/\(userId)/clients"
+        return store.folders(base).reduce(0) { sum, id in
+            sum + ((readJSON("\(base)/\(id)/outbox.json") as? [Any])?.count ?? 0)
+        }
     }
 
     /// Loads the data of `userId` (nil when signed out).
@@ -224,6 +258,7 @@ final class RepositoryHub {
     /// they sync and count as pending.
     private func openClientsWithPendingChanges(_ userId: String) {
         let base = "users/\(userId)/clients"
+        guard !clientsPaused else { return }
         for id in store.folders(base) {
             let folder = "\(base)/\(id)"
             guard let outbox = readJSON("\(folder)/outbox.json") as? [Any], !outbox.isEmpty else { continue }

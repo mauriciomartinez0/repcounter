@@ -127,7 +127,8 @@ final class TrainerController {
     /// From a repcounter://invite link: waits for sign in, then is offered.
     /// Kept on disk, so it survives the app closing during sign up.
     private(set) var pendingCode: String?
-    /// The pending code is on screen right now.
+    /// A pending code (invitation or claim) is on screen right now, or the
+    /// claim is being used by a registration.
     @ObservationIgnored var offeringCode = false
     /// Clients whose link ended while their data was open here, waiting
     /// until nothing is being recorded for them (see settleGoneClients).
@@ -141,8 +142,6 @@ final class TrainerController {
     private(set) var pendingClaim: String?
     /// What the pending claim holds, once asked (for Crear cuenta).
     private(set) var claimPreview: ClaimPreview?
-    /// The pending claim is on screen, or being used by a registration.
-    @ObservationIgnored var offeringClaim = false
     /// Signed out, the pending claim was already explained once.
     @ObservationIgnored var claimIntroShown = false
 
@@ -187,8 +186,31 @@ final class TrainerController {
 
     /// The server said `client` is not linked anymore.
     func clientGone(_ client: ClientRef) {
+        // A client without the app (or one whose kind is not known yet) is
+        // only gone if the server's list confirms it: "not found" also means
+        // trainer mode is off, and their copy must not be discarded then.
+        if clients == nil || isManaged(client) {
+            Task { await confirmGone(client) }
+            return
+        }
+        markGone(client)
+    }
+
+    private func markGone(_ client: ClientRef) {
         if !goneClients.contains(client) { goneClients.append(client) }
         clientUnlinked(client)
+    }
+
+    private func confirmGone(_ client: ClientRef) async {
+        guard let user = userId else { return }
+        let listed = await refreshClients()
+        guard userId == user else { return }
+        if listed && self.client(client.id) == nil {
+            markGone(client)
+        } else {
+            // Still listed, offline, or not a trainer now: paused, not gone.
+            repositories.reviveClient(client)
+        }
     }
 
     /// Its data was kept or discarded and the copy deleted.
@@ -267,9 +289,11 @@ final class TrainerController {
         if !on {
             // Clients without the app stay (the server keeps them too) and
             // come back when trainer mode is on again.
-            let kept = (clients ?? []).filter(\.managed)
-            repositories.forgetAllClients(keeping: Set(kept.map(\.id)))
-            setClients(kept)
+            // Only the copies of clients known to have the app go; anything
+            // else (without the app, or unknown) stays on this phone.
+            let invited = (clients ?? []).filter { !$0.managed }
+            repositories.forgetClients(Set(invited.map(\.id)))
+            setClients((clients ?? []).filter(\.managed))
             goneClients = []
         }
     }
@@ -278,21 +302,25 @@ final class TrainerController {
 
     var tzQuery: [String: String] { ["tz": TimeZone.current.identifier] }
 
-    func refreshClients() async {
-        guard let user = userId else { return }
+    /// True when the server's list arrived.
+    @discardableResult
+    func refreshClients() async -> Bool {
+        guard let user = userId else { return false }
         loadingClients = true
         defer { loadingClients = false }
         do {
             let response = try await api.get("/trainer/clients", query: tzQuery)
             // Signed out or in as someone else meanwhile.
-            guard userId == user else { return }
+            guard userId == user else { return false }
             let list = (response.body as? [Any] ?? []).compactMap { ($0 as? JSON).flatMap { try? ClientSummary(json: $0) } }
             setClients(list)
             clientsProblem = nil
             repositories.relink(list.map(\.id))
+            return true
         } catch {
-            guard userId == user else { return }
+            guard userId == user else { return false }
             clientsProblem = Self.message(error)
+            return false
         }
     }
 

@@ -185,8 +185,16 @@ struct ManagedClientActions: View {
         let client = self.client
         let trainer = self.trainer
         let name = self.name
-        let n = repo.sessions.count
+        let repo = self.repo
         Task {
+            // The person may have claimed it meanwhile (then it is theirs:
+            // the screen offers Desvincular instead).
+            await trainer.refreshClients()
+            if let summary = trainer.client(client.id), !summary.managed {
+                showMessage("\(summary.name) ya tiene la app; su historial ahora está en su cuenta.")
+                return
+            }
+            let n = repo.sessions.count
             let ok = await confirm(
                 title: "¿Eliminar a \(name)?",
                 message: "Se borrará \(name) y todo su historial (\(n) \(plural(n, "sesión", "sesiones"))). "

@@ -61,8 +61,14 @@ final class AppServices {
         // The repositories follow the signed-in user: their data loads on sign
         // in, and on sign out or an expired session nothing of theirs stays on
         // screen.
+        // Not a trainer: no client's repository opens (the server would
+        // answer "not found" for clients without the app that stay).
+        repositories.setClientsPaused(auth.user?.isTrainer != true, for: nil)
         repositories.switchUser(auth.user?.id)
         trainer.switchUser(auth.user?.id)
+        auth.onProfileChanged = { [weak self] profile in
+            self?.repositories.setClientsPaused(!profile.isTrainer, for: profile.id)
+        }
         if let code = TrainerController.launchCode { trainer.receiveInviteCode(code) }
         TrainerController.launchCode = nil
         if let code = TrainerController.launchClaim { trainer.receiveClaimCode(code) }
@@ -196,21 +202,17 @@ struct RootView: View {
             // or the server rejecting the session (password changed elsewhere,
             // token stolen).
             if wasSignedIn && !signedIn { router.reset(to: .login) }
-            if signedIn {
-                offerPendingInvitation()
-                Task { await services.trainer.refreshTrainers() }
-            }
-            offerClaim()
+            if signedIn { Task { await services.trainer.refreshTrainers() } }
+            offerCodes()
         }
-        .onChange(of: services.trainer.pendingCode) { _, _ in offerPendingInvitation() }
-        .onChange(of: services.trainer.pendingClaim) { _, _ in offerClaim() }
-        .onChange(of: router.root) { _, _ in offerClaim() }
+        .onChange(of: services.trainer.pendingCode) { _, _ in offerCodes() }
+        .onChange(of: services.trainer.pendingClaim) { _, _ in offerCodes() }
+        .onChange(of: router.root) { _, _ in offerCodes() }
         .onChange(of: services.trainer.goneClients) { _, _ in settleGone() }
         .onChange(of: services.trainer.movedClients) { _, _ in settleGone() }
         .onChange(of: router.path) { _, _ in settleGone() }
         .task {
-            offerPendingInvitation()
-            offerClaim()
+            offerCodes()
             if services.auth.signedIn { await services.trainer.refreshTrainers() }
         }
         .onChange(of: scenePhase) { old, phase in
@@ -226,22 +228,10 @@ struct RootView: View {
         }
     }
 
-    /// An invitation from a link, once someone is signed in to accept it.
-    private func offerPendingInvitation() {
-        let trainer = services.trainer
-        guard services.auth.signedIn, let code = trainer.pendingCode, !trainer.offeringCode else { return }
-        trainer.offeringCode = true
-        Task {
-            // The code stays saved until it is accepted, declined or found
-            // to be useless; a network failure keeps it for later.
-            await acceptInvitation(code: code, trainer: trainer)
-            trainer.offeringCode = false
-        }
-    }
-
-    /// History a trainer recorded for the user, from a link or a code.
-    private func offerClaim() {
-        offerPendingClaim(trainer: services.trainer, auth: services.auth)
+    /// A claim (history a trainer recorded for the user) and an invitation
+    /// from a link, one after the other (see offerPendingCodes).
+    private func offerCodes() {
+        offerPendingCodes(trainer: services.trainer, auth: services.auth)
     }
 
     private func settleGone() {

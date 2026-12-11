@@ -559,6 +559,10 @@ final class GymRepository {
         } catch let error as ApiError where Self.movedClient(error) != nil && client != nil {
             if userId != user { return }
             markClientMoved(to: Self.movedClient(error)!)
+        } catch let error as ApiError where Self.notTrainer(error) && client != nil {
+            // Kept as is, without retrying: RepositoryHub pauses the clients.
+            if userId != user { return }
+            syncStatus = .idle
         } catch let error as ApiError {
             if userId != user { return }
             // 401 here means the session ended; AuthController already reacted.
@@ -586,6 +590,13 @@ final class GymRepository {
         onClientGone?(self)
     }
 
+    /// "Not found" did not mean the link ended (a client without the app
+    /// while trainer mode was off, or the list could not confirm it): back
+    /// to normal. The next sync (a change, pull to refresh) tries again.
+    func clearClientGone() {
+        clientGone = false
+    }
+
     /// Sessions recorded on this phone that never reached the server.
     func unsyncedSessions() -> [WorkoutSession] {
         let ids = Set(outbox.filter { $0.type == "uploadSession" }.map(\.id))
@@ -608,7 +619,13 @@ final class GymRepository {
     /// The trainer cannot use this client's routes anymore (gone or moved):
     /// the error stops the sync instead of being taken as a refusal.
     private static func lostClient(_ error: ApiError) -> Bool {
-        isClientGone(error) || movedClient(error) != nil
+        isClientGone(error) || movedClient(error) != nil || notTrainer(error)
+    }
+
+    /// Trainer mode is off: nothing of a client can be done now, but nothing
+    /// queued is wrong either (it goes up when trainer mode is on again).
+    private static func notTrainer(_ error: ApiError) -> Bool {
+        error.status == 403 && error.code == "not_trainer"
     }
 
     /// The client moved to `ref` (see `clientMovedTo`). Changes still save on

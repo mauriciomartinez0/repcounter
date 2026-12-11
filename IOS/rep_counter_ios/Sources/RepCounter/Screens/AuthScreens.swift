@@ -149,12 +149,12 @@ struct RegisterScreen: View {
             return run { try await auth.signUp(name, email, password) }
         }
         let who = trainer.claimPreview?.trainerName ?? "tu entrenador"
-        trainer.offeringClaim = true
+        trainer.offeringCode = true
         busy = true
         Task {
             defer {
                 busy = false
-                trainer.offeringClaim = false
+                trainer.offeringCode = false
             }
             do {
                 try await auth.signUp(name, email, password, claimCode: claim)
