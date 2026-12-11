@@ -20,6 +20,9 @@ struct ClientSummary: Identifiable, Hashable {
     let lastSessionAt: Date?
     /// Sessions since Monday, in this phone's time zone.
     let sessionsThisWeek: Int
+    /// Created by the trainer for someone without the app ("Sin app"): all
+    /// their data is the trainer's to change, until they claim it.
+    let managed: Bool
 
     var ref: ClientRef { ClientRef(id: id, name: name) }
 
@@ -29,6 +32,7 @@ struct ClientSummary: Identifiable, Hashable {
         linkedAt = ISODate.parse(j["linkedAt"])
         lastSessionAt = ISODate.parse(j["lastSessionAt"])
         sessionsThisWeek = jsonInt(j["sessionsThisWeek"]) ?? 0
+        managed = jsonBool(j["managed"]) ?? false
     }
 
     func toJSON() -> JSON {
@@ -37,8 +41,23 @@ struct ClientSummary: Identifiable, Hashable {
             "linkedAt": orNull(linkedAt.map(ISODate.string)),
             "lastSessionAt": orNull(lastSessionAt.map(ISODate.string)),
             "sessionsThisWeek": sessionsThisWeek,
+            "managed": managed,
         ]
     }
+}
+
+/// A client without the app who claimed their data: `old` is the id the
+/// trainer knew, `new` the person's own account.
+struct ClientMove: Hashable {
+    let old: ClientRef
+    let new: ClientRef
+}
+
+/// What a claim code holds, as GET /claims/{code} describes it.
+struct ClaimPreview {
+    let trainerName: String
+    let clientName: String
+    let sessions: Int
 }
 
 /// A trainer of the signed-in user.
@@ -113,11 +132,44 @@ final class TrainerController {
     /// Clients whose link ended while their data was open here, waiting
     /// until nothing is being recorded for them (see settleGoneClients).
     private(set) var goneClients: [ClientRef] = []
+    /// Clients without the app who claimed their data into an account of
+    /// their own, waiting like `goneClients` to move to the new id (see
+    /// settleMovedClients).
+    private(set) var movedClients: [ClientMove] = []
+    /// From a repcounter://claim link or a code typed before signing in:
+    /// the data a trainer recorded, waiting to be claimed. Kept on disk.
+    private(set) var pendingClaim: String?
+    /// What the pending claim holds, once asked (for Crear cuenta).
+    private(set) var claimPreview: ClaimPreview?
+    /// The pending claim is on screen, or being used by a registration.
+    @ObservationIgnored var offeringClaim = false
+    /// Signed out, the pending claim was already explained once.
+    @ObservationIgnored var claimIntroShown = false
 
     init(api: ApiClient, repositories: RepositoryHub) {
         self.api = api
         self.repositories = repositories
         pendingCode = prefs.string(forKey: Self.kPendingCode)
+        pendingClaim = prefs.string(forKey: Self.kPendingClaim)
+    }
+
+    private static let kPendingClaim = "trainer.pendingClaim"
+    /// A claim code from a link opened before the app was ready.
+    static var launchClaim: String?
+
+    func receiveClaimCode(_ code: String, preview: ClaimPreview? = nil) {
+        if code != pendingClaim { claimPreview = preview }
+        if let preview { claimPreview = preview }
+        pendingClaim = code
+        claimIntroShown = false
+        prefs.set(code, forKey: Self.kPendingClaim)
+    }
+
+    /// Claimed, declined, or can never be claimed.
+    func clearPendingClaim() {
+        pendingClaim = nil
+        claimPreview = nil
+        prefs.removeObject(forKey: Self.kPendingClaim)
     }
 
     func receiveInviteCode(_ code: String) {
@@ -144,6 +196,21 @@ final class TrainerController {
         goneClients.removeAll { $0 == client }
     }
 
+    func isMoving(_ client: ClientRef) -> Bool { movedClients.contains { $0.old == client } }
+
+    /// The server said `old` now lives under `new` (410 client_moved).
+    func clientMoved(_ old: ClientRef, to new: ClientRef) {
+        guard !movedClients.contains(where: { $0.old == old }) else { return }
+        let name = new.name.isEmpty ? old.name : new.name
+        movedClients.append(ClientMove(old: old, new: ClientRef(id: new.id, name: name)))
+        clientUnlinked(old)
+    }
+
+    /// Its pending changes went to the new id.
+    func clientMoveSettled(_ old: ClientRef) {
+        movedClients.removeAll { $0.old == old }
+    }
+
     // MARK: - User
 
     /// Loads the lists kept for `userId` (nil when signed out, which forgets
@@ -159,6 +226,7 @@ final class TrainerController {
         clients = nil
         trainers = nil
         goneClients = []
+        movedClients = []
         guard let userId else { return }
         clients = readList(Self.kClients + userId)?.compactMap { try? ClientSummary(json: $0) }
         trainers = readList(Self.kTrainers + userId)?.compactMap { try? TrainerLink(json: $0) }
@@ -197,8 +265,11 @@ final class TrainerController {
             await auth.refreshProfile()
         }
         if !on {
-            repositories.forgetAllClients()
-            setClients([])
+            // Clients without the app stay (the server keeps them too) and
+            // come back when trainer mode is on again.
+            let kept = (clients ?? []).filter(\.managed)
+            repositories.forgetAllClients(keeping: Set(kept.map(\.id)))
+            setClients(kept)
             goneClients = []
         }
     }
@@ -226,6 +297,19 @@ final class TrainerController {
     }
 
     func client(_ id: String) -> ClientSummary? { clients?.first { $0.id == id } }
+
+    /// A client without the app, created by the trainer.
+    func isManaged(_ client: ClientRef) -> Bool { self.client(client.id)?.managed == true }
+
+    private func upsert(_ summary: ClientSummary) {
+        var list = clients ?? []
+        if let index = list.firstIndex(where: { $0.id == summary.id }) {
+            list[index] = summary
+        } else {
+            list.insert(summary, at: 0)
+        }
+        setClients(list)
+    }
 
     /// The link with `client` ended on the server: out of the list (the hub
     /// already deleted the copy of the client's data).
@@ -261,6 +345,89 @@ final class TrainerController {
         repo.adoptRoutine(routine)
         Task { await repo.sync() }
         return routine
+    }
+
+    // MARK: - Clients without the app
+
+    /// POST /trainer/clients: someone the trainer records workouts for who
+    /// does not use the app. Online only.
+    func createClient(name: String) async throws -> ClientSummary {
+        let id = newId()
+        let body: JSON = ["id": id, "name": name]
+        let response: ApiResponse
+        do {
+            response = try await api.post("/trainer/clients", body: body)
+        } catch is NetworkError {
+            // The same id again: if the first one arrived, this returns it.
+            response = try await api.post("/trainer/clients", body: body)
+        }
+        let summary = try ClientSummary(json: try require(response.body as? JSON, "client"))
+        repositories.relink([summary.id])
+        upsert(summary)
+        return summary
+    }
+
+    func renameClient(_ client: ClientRef, to name: String) async throws -> ClientSummary {
+        let response = try await api.send("PATCH", "/trainer/clients/\(client.id)", body: ["name": name])
+        let summary = try ClientSummary(json: try require(response.body as? JSON, "client"))
+        upsert(summary)
+        return summary
+    }
+
+    /// Deletes a client without the app and all their history, on the
+    /// server and on this phone. Nothing to keep: it is on purpose.
+    func deleteClient(_ client: ClientRef) async throws {
+        _ = try await api.delete("/trainer/clients/\(client.id)")
+        repositories.forgetClient(client)
+        clientUnlinked(client)
+    }
+
+    /// A one-time code for the person to claim their data with.
+    func createClaimCode(for client: ClientRef) async throws -> NewInvitation {
+        let response = try await api.post("/trainer/clients/\(client.id)/claim-code")
+        let j = try require(response.body as? JSON, "claim")
+        let code = try require(jsonString(j["code"]), "code")
+        return NewInvitation(
+            id: "", code: code,
+            url: jsonString(j["url"]) ?? "repcounter://claim/\(code)",
+            expiresAt: ISODate.parse(j["expiresAt"])
+        )
+    }
+
+    /// Hands an error of a client's route to the hub when the client is
+    /// gone or moved. True if it was one of those.
+    func handleClientLost(_ error: Error, _ client: ClientRef) -> Bool {
+        guard let error = error as? ApiError else { return false }
+        if let moved = GymRepository.movedClient(error) {
+            repositories.clientMoved(client, to: moved)
+            return true
+        }
+        if GymRepository.isClientGone(error) {
+            repositories.clientGone(client)
+            return true
+        }
+        return false
+    }
+
+    // MARK: - Claims (the person)
+
+    /// Who recorded what, before claiming it. Works signed out.
+    func previewClaim(_ code: String) async throws -> ClaimPreview {
+        let response = try await api.get("/claims/\(Self.normalized(code))", auth: false)
+        let j = try require(response.body as? JSON, "claim")
+        let preview = ClaimPreview(
+            trainerName: jsonString((j["trainer"] as? JSON)?["name"]) ?? "Tu entrenador",
+            clientName: jsonString((j["client"] as? JSON)?["name"]) ?? "",
+            sessions: jsonInt(j["sessions"]) ?? 0
+        )
+        if Self.normalized(code) == pendingClaim.map(Self.normalized) { claimPreview = preview }
+        return preview
+    }
+
+    /// Merges the claimed data into the signed-in account.
+    func acceptClaim(_ code: String) async throws {
+        _ = try await api.post("/claims/\(Self.normalized(code))/accept")
+        await refreshTrainers()
     }
 
     // MARK: - Invitations (trainer)
@@ -365,7 +532,16 @@ final class TrainerController {
 
     /// The code of a repcounter://invite/{code} link, or nil.
     nonisolated static func inviteCode(from url: URL) -> String? {
-        guard url.scheme?.lowercased() == "repcounter", url.host?.lowercased() == "invite" else { return nil }
+        linkCode(url, host: "invite")
+    }
+
+    /// The code of a repcounter://claim/{code} link, or nil.
+    nonisolated static func claimCode(from url: URL) -> String? {
+        linkCode(url, host: "claim")
+    }
+
+    private nonisolated static func linkCode(_ url: URL, host: String) -> String? {
+        guard url.scheme?.lowercased() == "repcounter", url.host?.lowercased() == host else { return nil }
         let code = normalized(url.pathComponents.filter { $0 != "/" }.first ?? "")
         return code.isEmpty ? nil : code
     }
@@ -383,6 +559,15 @@ final class TrainerController {
         case "client_not_found": return "Ya no entrenas a esta persona: terminó el vínculo."
         case "routine_deleted": return "Esa rutina ya se asignó y el cliente la eliminó."
         case "id_conflict": return "No se pudo asignar la rutina. Intenta de nuevo."
+        case "claim_not_found": return "Ese código no existe. Revisa que esté bien escrito."
+        case "claim_expired": return "Ese código ya venció. Pide uno nuevo a tu entrenador."
+        case "claim_used": return "Ese código ya se usó. Si ya creaste tu cuenta, inicia sesión."
+        case "own_claim": return "Ese código es para tu cliente. Compártelo con esa persona."
+        case "client_not_managed": return "Esta persona ya usa la app: su cuenta es suya."
+        case "client_moved":
+            return "Esta persona ya tiene la app; su historial ahora está en su cuenta."
+        case "email_taken":
+            return "Ya existe una cuenta con ese correo. Inicia sesión y usa el código desde ahí."
         default:
             if error.status == 404 {
                 return "No se encontró. Sincroniza en Ajustes e intenta de nuevo."

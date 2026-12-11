@@ -131,9 +131,13 @@ struct InvitationsScreen: View {
     }
 }
 
-/// The code, big, with its QR and the ways to send it.
-private struct InvitationCard: View {
+/// The code, big, with its QR and the ways to send it. Also the code a
+/// client without the app gets to claim their data (`message`, `shareLabel`).
+struct InvitationCard: View {
     let invitation: NewInvitation
+    /// What is shared before the expiry; nil for an invitation's.
+    var message: String? = nil
+    var shareLabel = "Compartir invitación"
     @Environment(\.colors) private var c
 
     private var expiry: String? {
@@ -141,8 +145,8 @@ private struct InvitationCard: View {
     }
 
     private var shareText: String {
-        "Quiero ser tu entrenador en Rep Counter. Abre este enlace en tu iPhone: \(invitation.url)\n"
-            + "O escribe el código \(invitation.groupedCode) en Ajustes › Entrenador."
+        (message ?? "Quiero ser tu entrenador en Rep Counter. Abre este enlace en tu iPhone: \(invitation.url)\n"
+            + "O escribe el código \(invitation.groupedCode) en Ajustes › Entrenador.")
             + (expiry.map { " \($0)" } ?? "")
     }
 
@@ -169,7 +173,7 @@ private struct InvitationCard: View {
                     .padding(12)
                     // Black on white in every theme, so any camera reads it.
                     .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
-                    .accessibilityLabel("Código QR de la invitación")
+                    .accessibilityLabel("Código QR")
             }
             if let expiry {
                 Text(expiry).font(.text(13)).foregroundStyle(c.ink2)
@@ -177,7 +181,7 @@ private struct InvitationCard: View {
             ShareLink(item: shareText) {
                 HStack(spacing: 8) {
                     AppIcon(.share, size: 20, color: c.btnInk)
-                    Text("Compartir invitación").font(.text(17, .semibold)).foregroundStyle(c.btnInk)
+                    Text(shareLabel).font(.text(17, .semibold)).foregroundStyle(c.btnInk)
                 }
                 .frame(maxWidth: .infinity)
                 .frame(height: 56)
@@ -304,20 +308,34 @@ struct TrainerModeSection: View {
             if !on {
                 // What can still go up does, before the links end.
                 await repositories.syncAll()
-                let clientRepos = repositories.clientRepositories
+                // Clients without the app are not unlinked: their copies
+                // (and changes waiting) stay until trainer mode is back.
+                let clientRepos = repositories.clientRepositories.filter { repo in
+                    repo.client.map { !trainer.isManaged($0) } ?? false
+                }
                 let pending = clientRepos.reduce(0) { $0 + $1.pendingChanges }
                 let unsent = clientRepos.compactMap { repo in repo.client.map { ($0, repo.unsyncedSessions()) } }
                     .filter { !$0.1.isEmpty }
-                let n = trainer.clients?.count ?? 0
+                let n = trainer.clients?.filter { !$0.managed }.count ?? 0
+                let managed = trainer.clients?.filter(\.managed).count ?? 0
                 let who = n == 0 ? "tus clientes" : n == 1 ? "tu cliente" : "tus \(n) clientes"
                 let lost = pending > 0
                     ? " Hay \(pending) \(plural(pending, "cambio", "cambios")) de tus clientes que todavía no "
                         + "\(plural(pending, "llegó", "llegaron")) al servidor, probablemente por falta de internet: "
                         + "no se \(plural(pending, "subirá", "subirán")) a sus cuentas."
                     : " Sus datos se quedan en sus cuentas."
+                let kept = managed == 0 ? ""
+                    : managed == 1
+                    ? " Tu cliente sin app se conserva y vuelve a aparecer al activar el modo entrenador de nuevo."
+                    : " Tus \(managed) clientes sin app se conservan y vuelven a aparecer al activar el modo "
+                        + "entrenador de nuevo."
                 let ok = await confirm(
                     title: "¿Desactivar el modo entrenador?",
-                    message: "Termina el vínculo con \(who) y se anulan las invitaciones sin usar." + lost,
+                    message: (n == 0 && managed > 0
+                        ? "Se anulan las invitaciones sin usar."
+                        : "Termina el vínculo con \(who)\(managed > 0 ? " con la app" : "") y se anulan las "
+                            + "invitaciones sin usar.")
+                        + lost + kept,
                     confirmLabel: "Desactivar",
                     destructive: true
                 )
@@ -380,7 +398,8 @@ struct MyTrainersSection: View {
     private func enterCode() {
         Task {
             guard let code = await askInvitationCode() else { return }
-            await acceptInvitation(code: code, trainer: trainer)
+            // A claim code (history a trainer recorded) or an invitation.
+            await useTrainerCode(code, trainer: trainer, signedIn: true)
         }
     }
 

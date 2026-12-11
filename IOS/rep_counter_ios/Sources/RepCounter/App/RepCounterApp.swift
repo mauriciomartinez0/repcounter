@@ -65,6 +65,8 @@ final class AppServices {
         trainer.switchUser(auth.user?.id)
         if let code = TrainerController.launchCode { trainer.receiveInviteCode(code) }
         TrainerController.launchCode = nil
+        if let code = TrainerController.launchClaim { trainer.receiveClaimCode(code) }
+        TrainerController.launchClaim = nil
         auth.onUserChanged = { [weak self] id in
             self?.repositories.switchUser(id)
             self?.trainer.switchUser(id)
@@ -73,6 +75,11 @@ final class AppServices {
         repositories.onClientGone = { [weak self] client in
             // Settled by RootView once nothing is recorded for the client.
             self?.trainer.clientGone(client)
+        }
+        repositories.onClientMoved = { [weak self] old, new in
+            // A client without the app claimed their data: moved by RootView
+            // once nothing is recorded for them.
+            self?.trainer.clientMoved(old, to: new)
         }
     }
 }
@@ -113,6 +120,16 @@ private struct AppEntry: View {
             }
         }
         .onOpenURL { url in
+            // repcounter://claim/{code}: history a trainer recorded for the
+            // user. Kept like invitations.
+            if let code = TrainerController.claimCode(from: url) {
+                if let services {
+                    services.trainer.receiveClaimCode(code)
+                } else {
+                    TrainerController.launchClaim = code
+                }
+                return
+            }
             // repcounter://invite/{code}. Before the app is ready, kept for
             // when it is.
             guard let code = TrainerController.inviteCode(from: url) else { return }
@@ -183,12 +200,17 @@ struct RootView: View {
                 offerPendingInvitation()
                 Task { await services.trainer.refreshTrainers() }
             }
+            offerClaim()
         }
         .onChange(of: services.trainer.pendingCode) { _, _ in offerPendingInvitation() }
+        .onChange(of: services.trainer.pendingClaim) { _, _ in offerClaim() }
+        .onChange(of: router.root) { _, _ in offerClaim() }
         .onChange(of: services.trainer.goneClients) { _, _ in settleGone() }
+        .onChange(of: services.trainer.movedClients) { _, _ in settleGone() }
         .onChange(of: router.path) { _, _ in settleGone() }
         .task {
             offerPendingInvitation()
+            offerClaim()
             if services.auth.signedIn { await services.trainer.refreshTrainers() }
         }
         .onChange(of: scenePhase) { old, phase in
@@ -217,8 +239,14 @@ struct RootView: View {
         }
     }
 
+    /// History a trainer recorded for the user, from a link or a code.
+    private func offerClaim() {
+        offerPendingClaim(trainer: services.trainer, auth: services.auth)
+    }
+
     private func settleGone() {
         settleGoneClients(trainer: services.trainer, repositories: services.repositories, user: services.auth.user)
+        settleMovedClients(trainer: services.trainer, repositories: services.repositories)
     }
 
     @ViewBuilder
@@ -275,6 +303,7 @@ struct RouteScreen: View {
         case .devCapture(let id): DevCaptureScreen(captureId: id)
         case .clientDetail: ClientDetailScreen()
         case .invitations: InvitationsScreen()
+        case .clientAccess: ClientAccessScreen()
         }
     }
 }

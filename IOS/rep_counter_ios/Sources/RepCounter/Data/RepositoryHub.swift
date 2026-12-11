@@ -44,6 +44,10 @@ final class RepositoryHub {
     /// `forgetClient`, once nothing is being recorded for the client and its
     /// unsent sessions were kept or discarded.
     @ObservationIgnored var onClientGone: ((ClientRef) -> Void)?
+    /// A client without the app claimed their data into their own account,
+    /// now under another id (old ref, new ref). Their repository stopped
+    /// syncing; `moveClient` carries what is pending to the new id.
+    @ObservationIgnored var onClientMoved: ((ClientRef, ClientRef) -> Void)?
     /// The server refused a change because of who manages it; the message
     /// says why (see GymRepository.onRefused).
     @ObservationIgnored var onRefused: ((String) -> Void)?
@@ -81,6 +85,10 @@ final class RepositoryHub {
             guard let ref = repo.client else { return }
             self?.onClientGone?(ref)
         }
+        repo.onClientMoved = { [weak self] repo, to in
+            guard let ref = repo.client else { return }
+            self?.onClientMoved?(ref, to)
+        }
         clients[client.id] = repo
         repo.switchUser(userId)
         return repo
@@ -93,6 +101,48 @@ final class RepositoryHub {
             repo.markClientGone()
         } else {
             onClientGone?(client)
+        }
+    }
+
+    /// The server answered that `client` moved to `to` (outside a sync).
+    func clientMoved(_ client: ClientRef, to: ClientRef) {
+        if let repo = clients[client.id] {
+            repo.markClientMoved(to: to)
+        } else {
+            onClientMoved?(client, to)
+        }
+    }
+
+    /// `old` now lives under `new`'s id: the changes this phone could not
+    /// upload for `old` go to `new`'s repository (session and routine ids
+    /// stay the same on the server), and `old`'s copy is deleted.
+    func moveClient(_ old: ClientRef, to new: ClientRef) {
+        guard let userId else { return }
+        unlinked.remove(new.id)
+        placeholders.removeValue(forKey: new.id)
+        let source: GymRepository
+        if let repo = clients[old.id] {
+            source = repo
+        } else {
+            // Not open: its copy on this phone, if any, still has its changes.
+            source = GymRepository(api: api, store: store, catalog: catalog, owner: .client(old))
+            source.markClientMovedQuietly(userId: userId, to: new)
+        }
+        let target = clients[new.id] ?? open(new, userId: userId)
+        if source.pendingChanges > 0 { target.adoptPending(from: source) }
+        forgetClient(old)
+        source.discardUserData()
+        // A copy of the new id kept from before may predate what moved in.
+        Task { await target.refetchAll() }
+    }
+
+    /// Trainer mode turned off: the clients without the app stay (their
+    /// copies too) but are not reachable until it is on again, so their
+    /// repositories stop.
+    func pauseClients(_ ids: Set<String>) {
+        for id in ids {
+            clients.removeValue(forKey: id)?.switchUser(nil)
+            placeholders.removeValue(forKey: id)
         }
     }
 
@@ -109,8 +159,18 @@ final class RepositoryHub {
     }
 
     /// Every link ended (trainer mode turned off): deletes the copies of all
-    /// the clients.
-    func forgetAllClients() {
+    /// the clients but `keeping` (clients without the app, which stay).
+    func forgetAllClients(keeping: Set<String> = []) {
+        guard keeping.isEmpty else {
+            pauseClients(keeping)
+            for (id, repo) in clients { repo.discardUserData(); unlinked.insert(id) }
+            clients = [:]
+            if let userId {
+                let base = "users/\(userId)/clients"
+                for id in store.folders(base) where !keeping.contains(id) { store.deleteAll("\(base)/\(id)") }
+            }
+            return
+        }
         for repo in clients.values { repo.discardUserData() }
         unlinked.formUnion(clients.keys)
         clients = [:]
