@@ -162,7 +162,7 @@ def test_client_list_has_activity_but_no_email(client, trainer, athlete, cid):
     clients = client.get("/trainer/clients", headers=trainer).json()
     assert clients == [{
         "id": cid, "name": "Ana", "linkedAt": clients[0]["linkedAt"],
-        "lastSessionAt": None, "sessionsThisWeek": 0,
+        "lastSessionAt": None, "sessionsThisWeek": 0, "managed": False,
     }]
 
     recent = make_session(start=now() - timedelta(minutes=70))

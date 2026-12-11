@@ -10,6 +10,12 @@ mismas rutas que usa cada uno para lo suyo, bajo /trainer/clients/{cid}/...
 - Las rutinas que el entrenador asigna se copian a la cuenta del cliente.
 - Terminar el vínculo (desde cualquiera de los dos lados) corta el acceso al
   instante; los datos se quedan en la cuenta del cliente.
+
+Clientes administrados (sin la app): el entrenador los crea él mismo
+(POST /trainer/clients). Son un usuario sin forma de iniciar sesión más un
+vínculo activo, así que usan las mismas rutas. Borrarlos borra sus datos. La
+persona puede reclamar la cuenta después con un código (ver
+app/routers/claims.py).
 """
 
 import secrets
@@ -18,27 +24,30 @@ from typing import Annotated
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, Path, Query, status
+from fastapi import APIRouter, Depends, Path, Query, Response, status
 from psycopg import AsyncConnection
 
 from app.deps import ClientScope, Conn, CurrentUser, Trainer
 from app.errors import ApiError
 from app.ratelimit import limit
-from app.routers import routines, sessions
+from app.routers import claims, routines, sessions
 from app.routers.exercises import compute_progress
 from app.routers.me import compute_exercise_summary
 from app.schemas import (
+    ClaimCreated,
     ExerciseSummary,
     Invitation,
     InvitationCreated,
     InvitationPreview,
+    ManagedClientIn,
+    ManagedClientRename,
     Metric,
     Person,
     Progress,
     ProgressRange,
     TrainerClient,
 )
-from app.security import hash_invitation_code
+from app.security import hash_claim_code, hash_invitation_code
 
 router = APIRouter(prefix="/trainer", tags=["entrenador"])
 invitations_router = APIRouter(prefix="/invitations", tags=["entrenador"])
@@ -221,6 +230,7 @@ async def _clients(
     cur = await conn.execute(
         """
         SELECT u.id, u.name, l.linked_at,
+               COALESCE(u.managed_by = l.trainer_id, false) AS managed,
                (SELECT max(s.started_at) FROM workout_sessions s
                  WHERE s.user_id = u.id AND s.deleted_at IS NULL) AS last_session_at,
                (SELECT count(*) FROM workout_sessions s
@@ -250,15 +260,130 @@ async def list_clients(user: Trainer, conn: Conn, tz: TimeZone = "UTC") -> list[
     return await _clients(conn, user["id"], tz)
 
 
+@router.post(
+    "/clients",
+    status_code=status.HTTP_201_CREATED,
+    responses={200: {"description": "Ya existía (reintento)"}},
+)
+async def create_managed_client(
+    body: ManagedClientIn, user: Trainer, conn: Conn, response: Response, tz: TimeZone = "UTC"
+) -> TrainerClient:
+    """Crea un cliente sin la app, administrado por el entrenador. El id lo
+    genera el teléfono: repetirlo devuelve el mismo cliente (200). Si el id ya
+    lo usa otra cuenta, 409 `id_conflict`."""
+    cur = await conn.execute(
+        "SELECT is_trainer FROM users WHERE id = %s FOR SHARE", (user["id"],)
+    )
+    if not (await cur.fetchone())["is_trainer"]:
+        raise ApiError(403, "not_trainer", "Activa el modo entrenador primero.")
+    # Un id que ya se movió a otra cuenta tampoco se reutiliza: el teléfono
+    # del entrenador lo conoce como "cliente movido".
+    cur = await conn.execute(
+        """
+        INSERT INTO users (id, name, managed_by)
+        SELECT %(id)s, %(name)s, %(me)s
+         WHERE NOT EXISTS (SELECT 1 FROM client_moves WHERE old_id = %(id)s)
+        ON CONFLICT (id) DO NOTHING
+        RETURNING id
+        """,
+        {"id": body.id, "name": body.name, "me": user["id"]},
+    )
+    if await cur.fetchone() is not None:
+        await conn.execute(
+            "INSERT INTO trainer_clients (trainer_id, client_id) VALUES (%s, %s)",
+            (user["id"], body.id),
+        )
+        return (await _clients(conn, user["id"], tz, body.id))[0]
+    found = await _clients(conn, user["id"], tz, body.id)
+    if not found or not found[0].managed:
+        raise ApiError(409, "id_conflict", "Ese id ya está en uso. Genera otro.")
+    response.status_code = status.HTTP_200_OK
+    return found[0]
+
+
 @router.get("/clients/{cid}")
 async def get_client(scope: ClientScope, conn: Conn, tz: TimeZone = "UTC") -> TrainerClient:
     return (await _clients(conn, scope.trainer_id, tz, scope.owner_id))[0]
 
 
+def _not_managed() -> ApiError:
+    return ApiError(
+        403, "client_not_managed", "Solo se puede hacer con clientes que no usan la app."
+    )
+
+
+@router.patch("/clients/{cid}")
+async def rename_managed_client(
+    body: ManagedClientRename, scope: ClientScope, conn: Conn, tz: TimeZone = "UTC"
+) -> TrainerClient:
+    """Cambia el nombre de un cliente administrado. Los invitados ponen su
+    propio nombre: 403 `client_not_managed`."""
+    cur = await conn.execute(
+        "UPDATE users SET name = %s WHERE id = %s AND managed_by = %s RETURNING id",
+        (body.name, scope.owner_id, scope.trainer_id),
+    )
+    if await cur.fetchone() is None:
+        raise _not_managed()
+    return (await _clients(conn, scope.trainer_id, tz, scope.owner_id))[0]
+
+
+@router.post("/clients/{cid}/claim-code", status_code=status.HTTP_201_CREATED)
+async def create_claim_code(scope: ClientScope, conn: Conn) -> ClaimCreated:
+    """Código para que el cliente administrado reclame su cuenta al descargar
+    la app. Vence en 7 días y sirve una vez; crear otro anula el anterior. El
+    código solo aparece en esta respuesta: el servidor guarda su hash."""
+    # Primero se anula el anterior (bloquea su fila: si alguien lo está usando
+    # justo ahora, se espera a que termine) y después se revisa que el cliente
+    # siga siendo administrado.
+    await conn.execute(
+        "DELETE FROM client_claims WHERE client_id = %s AND used_at IS NULL",
+        (scope.owner_id,),
+    )
+    cur = await conn.execute(
+        "SELECT 1 FROM users WHERE id = %s AND managed_by = %s",
+        (scope.owner_id, scope.trainer_id),
+    )
+    if await cur.fetchone() is None:
+        raise _not_managed()
+    code = "".join(secrets.choice(_ALPHABET) for _ in range(CODE_LENGTH))
+    cur = await conn.execute(
+        """
+        INSERT INTO client_claims (trainer_id, client_id, code_hash, expires_at)
+        VALUES (%s, %s, %s, now() + make_interval(days => %s))
+        RETURNING expires_at
+        """,
+        (scope.trainer_id, scope.owner_id, hash_claim_code(code), claims.CLAIM_DAYS),
+    )
+    row = await cur.fetchone()
+    return ClaimCreated(code=code, url=f"repcounter://claim/{code}", expires_at=row["expires_at"])
+
+
 @router.delete("/clients/{cid}", status_code=status.HTTP_204_NO_CONTENT)
 async def end_client(cid: UUID, user: CurrentUser, conn: Conn) -> None:
-    """Termina el vínculo. Las rutinas y sesiones que escribió el entrenador se
-    quedan en la cuenta del cliente. Idempotente."""
+    """Cliente invitado: termina el vínculo. Las rutinas y sesiones que
+    escribió el entrenador se quedan en la cuenta del cliente.
+
+    Cliente administrado: lo BORRA con todos sus datos.
+
+    Idempotente."""
+    # Mismo orden de bloqueos que al aceptar un reclamo (app/routers/claims.py):
+    # vínculo, códigos, usuario.
+    cur = await conn.execute(
+        """
+        SELECT u.managed_by = %(me)s AS managed
+          FROM trainer_clients l JOIN users u ON u.id = l.client_id
+         WHERE l.trainer_id = %(me)s AND l.client_id = %(client)s AND l.ended_at IS NULL
+           FOR UPDATE OF l
+        """,
+        {"me": user["id"], "client": cid},
+    )
+    link = await cur.fetchone()
+    if link is not None and link["managed"]:
+        await conn.execute("DELETE FROM client_claims WHERE client_id = %s", (cid,))
+        await conn.execute(
+            "DELETE FROM users WHERE id = %s AND managed_by = %s", (cid, user["id"])
+        )
+        return
     await conn.execute(
         """
         UPDATE trainer_clients SET ended_at = GREATEST(now(), linked_at), ended_by = %(me)s

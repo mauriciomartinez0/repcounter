@@ -6,6 +6,7 @@ from fastapi.concurrency import run_in_threadpool
 from psycopg import AsyncConnection, errors
 
 from app import mailer
+from app.routers.claims import become_account
 from app.config import get_settings
 from app.deps import Conn, CurrentUser
 from app.errors import ApiError
@@ -73,6 +74,17 @@ async def issue_tokens(conn: AsyncConnection, user: dict, replaces: UUID | None 
     dependencies=[Depends(limit("register", 10, 3600))],
 )
 async def register(body: RegisterIn, conn: Conn) -> AuthResponse:
+    """Con `claimCode`, la cuenta nueva es el cliente administrado del código
+    (mismo id e historial; ver app/routers/claims.py)."""
+    if body.claim_code is not None:
+        user = await become_account(
+            conn,
+            body.claim_code,
+            name=body.name,
+            email=body.email,
+            password_hash=hash_password(body.password),
+        )
+        return await issue_tokens(conn, user)
     try:
         cur = await conn.execute(
             "INSERT INTO users (name, email, password_hash) VALUES (%s, %s, %s) RETURNING *",
@@ -85,7 +97,11 @@ async def register(body: RegisterIn, conn: Conn) -> AuthResponse:
 
 @router.post("/login", dependencies=[Depends(limit("login", 10, 60))])
 async def login(body: LoginIn, conn: Conn) -> AuthResponse:
-    cur = await conn.execute("SELECT * FROM users WHERE email = %s", (body.email,))
+    # Los clientes administrados no tienen correo ni contraseña; el filtro es
+    # por si acaso (lo mismo en las demás rutas de acceso).
+    cur = await conn.execute(
+        "SELECT * FROM users WHERE email = %s AND managed_by IS NULL", (body.email,)
+    )
     user = await cur.fetchone()
     if not verify_password(user["password_hash"] if user else None, body.password):
         raise ApiError(401, "invalid_credentials", "Correo o contraseña incorrectos.")
@@ -124,15 +140,30 @@ async def google(body: GoogleIn, conn: Conn) -> AuthResponse:
     sub, email = claims["sub"], claims["email"]
     name = (claims.get("name") or email.split("@")[0])[:100]
 
-    cur = await conn.execute("SELECT * FROM users WHERE google_sub = %s", (sub,))
+    cur = await conn.execute(
+        "SELECT * FROM users WHERE google_sub = %s AND managed_by IS NULL", (sub,)
+    )
     user = await cur.fetchone()
-    if user is None:
+    if body.claim_code is not None:
+        # Reclamar es solo para cuentas nuevas: quien ya tiene cuenta entra y
+        # acepta el código desde ahí (POST /claims/{code}/accept).
+        if user is None:
+            cur = await conn.execute(
+                "SELECT 1 FROM users WHERE email = %s AND managed_by IS NULL", (email,)
+            )
+        if user is not None or await cur.fetchone() is not None:
+            raise ApiError(409, "email_taken", "Ya existe una cuenta con ese correo.")
+        user = await become_account(
+            conn, body.claim_code, name=name, email=email, google_sub=sub
+        )
+    elif user is None:
         # Mismo correo ya registrado con contraseña: Google confirmó que es
         # suyo, así que se vincula a esa cuenta en vez de crear otra.
         cur = await conn.execute(
             """
             INSERT INTO users (name, email, google_sub) VALUES (%s, %s, %s)
             ON CONFLICT (email) DO UPDATE SET google_sub = EXCLUDED.google_sub
+             WHERE users.managed_by IS NULL
             RETURNING *
             """,
             (name, email, sub),
@@ -162,8 +193,13 @@ async def refresh(body: RefreshIn, conn: Conn) -> AuthResponse:
         )
         await conn.commit()
         raise ApiError(401, "refresh_token_reused", "Inicia sesión de nuevo.")
-    cur = await conn.execute("SELECT * FROM users WHERE id = %s", (token["user_id"],))
-    return await issue_tokens(conn, await cur.fetchone(), replaces=token["id"])
+    cur = await conn.execute(
+        "SELECT * FROM users WHERE id = %s AND managed_by IS NULL", (token["user_id"],)
+    )
+    user = await cur.fetchone()
+    if user is None:
+        raise ApiError(401, "invalid_refresh_token", "Inicia sesión de nuevo.")
+    return await issue_tokens(conn, user, replaces=token["id"])
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
@@ -190,7 +226,9 @@ async def logout_all(user: CurrentUser, conn: Conn) -> None:
 )
 async def forgot_password(body: ForgotPasswordIn, conn: Conn) -> dict:
     """Siempre responde lo mismo, exista o no el correo."""
-    cur = await conn.execute("SELECT * FROM users WHERE email = %s", (body.email,))
+    cur = await conn.execute(
+        "SELECT * FROM users WHERE email = %s AND managed_by IS NULL", (body.email,)
+    )
     user = await cur.fetchone()
     if user is not None:
         token, token_hash = new_opaque_token()
@@ -224,7 +262,7 @@ async def reset_password(body: ResetPasswordIn, conn: Conn) -> None:
     if row is None:
         raise ApiError(400, "invalid_reset_token", "El código no es válido o ya venció.")
     await conn.execute(
-        "UPDATE users SET password_hash = %s WHERE id = %s",
+        "UPDATE users SET password_hash = %s WHERE id = %s AND managed_by IS NULL",
         (hash_password(body.new_password), row["user_id"]),
     )
     # Con la contraseña nueva, nadie más debe seguir dentro.

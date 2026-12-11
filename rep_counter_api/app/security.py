@@ -74,3 +74,10 @@ def hash_invitation_code(code: str) -> bytes:
     filtrara la base. Sin JWT_SECRET no se puede."""
     key = get_settings().jwt_secret.encode()
     return hmac.new(key, b"invitation:" + code.encode(), hashlib.sha256).digest()
+
+
+def hash_claim_code(code: str) -> bytes:
+    """Como hash_invitation_code, con otro prefijo: un código de invitación no
+    sirve como código de reclamo ni al revés."""
+    key = get_settings().jwt_secret.encode()
+    return hmac.new(key, b"claim:" + code.encode(), hashlib.sha256).digest()

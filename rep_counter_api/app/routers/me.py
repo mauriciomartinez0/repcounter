@@ -28,8 +28,13 @@ async def get_me(user: CurrentUser) -> User:
 async def update_me(body: UpdateMeIn, user: CurrentUser, conn: Conn) -> User:
     """Cambia el nombre y/o activa o desactiva el modo entrenador
     (`isTrainer`). Lo que no venga no cambia. Desactivarlo termina los
-    vínculos con sus clientes (sus datos se quedan en la cuenta de cada
-    cliente) y anula las invitaciones pendientes."""
+    vínculos con sus clientes invitados (sus datos se quedan en la cuenta de
+    cada cliente) y anula las invitaciones pendientes.
+
+    Los clientes administrados (sin la app) no se tocan: siguen vinculados,
+    pero no se pueden ver hasta volver a activarlo. Sus códigos para reclamar
+    la cuenta tampoco se borran; mientras tanto responden 404 y, si no
+    vencieron, vuelven a servir al reactivarlo."""
     cur = await conn.execute(
         """
         UPDATE users SET name = COALESCE(%s, name), is_trainer = COALESCE(%s, is_trainer)
@@ -44,8 +49,12 @@ async def update_me(body: UpdateMeIn, user: CurrentUser, conn: Conn) -> User:
         # transacción). Lo mismo al terminar vínculos en las otras rutas.
         await conn.execute(
             """
-            UPDATE trainer_clients SET ended_at = GREATEST(now(), linked_at), ended_by = %(me)s
-             WHERE trainer_id = %(me)s AND ended_at IS NULL
+            UPDATE trainer_clients l
+               SET ended_at = GREATEST(now(), l.linked_at), ended_by = %(me)s
+             WHERE l.trainer_id = %(me)s AND l.ended_at IS NULL
+               AND NOT EXISTS (
+                 SELECT 1 FROM users c WHERE c.id = l.client_id AND c.managed_by = %(me)s
+               )
             """,
             {"me": user["id"]},
         )
@@ -70,7 +79,9 @@ async def change_password(body: ChangePasswordIn, user: CurrentUser, conn: Conn)
 
 @router.delete("", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_me(body: DeleteMeIn, user: CurrentUser, conn: Conn) -> None:
-    """Borra la cuenta y todos sus datos (rutinas, sesiones, favoritos)."""
+    """Borra la cuenta y todos sus datos (rutinas, sesiones, favoritos). Si
+    es entrenador, también sus clientes administrados (sin la app) con todos
+    sus datos; los invitados conservan los suyos."""
     if user["password_hash"] is not None and not verify_password(
         user["password_hash"], body.password or ""
     ):

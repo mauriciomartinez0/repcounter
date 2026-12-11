@@ -51,10 +51,18 @@ class AuthResponse(Model):
     expires_in: int
 
 
+# Código para reclamar la cuenta de un cliente administrado (ver
+# app/routers/claims.py). Se acepta escrito a mano: minúsculas, espacios, guiones.
+ClaimCode = Annotated[str, StringConstraints(min_length=4, max_length=32)]
+
+
 class RegisterIn(Model):
     name: Name
     email: EmailStr
     password: Password
+    # Con código, la cuenta nueva es el cliente que creó el entrenador (mismo
+    # id, con su historial) en vez de una cuenta vacía.
+    claim_code: ClaimCode | None = None
 
 
 class LoginIn(Model):
@@ -64,6 +72,8 @@ class LoginIn(Model):
 
 class GoogleIn(Model):
     id_token: Annotated[str, StringConstraints(min_length=10)]
+    # Igual que en RegisterIn.
+    claim_code: ClaimCode | None = None
 
 
 class RefreshIn(Model):
@@ -424,6 +434,8 @@ class TrainerClient(Model):
     linked_at: datetime
     last_session_at: datetime | None
     sessions_this_week: int
+    # Cliente sin la app, creado y administrado por el entrenador.
+    managed: bool = False
 
 
 class MyTrainer(Model):
@@ -438,3 +450,43 @@ class AssignRoutineIn(Model):
     # Id de la copia, generado por el teléfono: repetir la petición con el
     # mismo newId devuelve la copia ya hecha.
     new_id: UUID
+
+
+# --- Clientes administrados -------------------------------------------------
+
+ManagedName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+
+
+class ManagedClientIn(Model):
+    # Generado por el teléfono: repetir la petición con el mismo id devuelve
+    # el mismo cliente.
+    id: UUID
+    name: ManagedName
+
+
+class ManagedClientRename(Model):
+    name: ManagedName
+
+
+class ClaimCreated(Model):
+    # Solo se muestra aquí: el servidor guarda únicamente su hash.
+    code: str
+    url: str
+    expires_at: datetime
+
+
+class NameOnly(Model):
+    name: str
+
+
+class ClaimPreview(Model):
+    trainer: NameOnly
+    client: NameOnly
+    # Sesiones que trae el historial.
+    sessions: int
+
+
+class ClaimAccepted(Model):
+    trainer: Person
+    moved_routines: int
+    moved_sessions: int
