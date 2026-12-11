@@ -50,6 +50,7 @@ arrancar. Para cambiar el esquema se agrega un archivo nuevo
 | `routines`, `routine_items` | rutinas; las borradas quedan como "lápida" |
 | `workout_sessions`, `set_records` | historial; se corrige y se borra desde la app (las borradas quedan como "lápida"), cada serie con su curva (`trace`) |
 | `trainer_clients`, `trainer_invitations` | vínculos entrenador → cliente e invitaciones (solo el hash del código) |
+| `client_claims`, `client_moves` | códigos para reclamar un cliente administrado (solo el hash) y clientes movidos a una cuenta existente |
 
 ## Catálogo de ejercicios
 
@@ -124,8 +125,17 @@ Las sesiones no cambian: guardan las series en el orden en que se hicieron
 
 Un usuario puede ser entrenador, cliente o las dos cosas. Lo activa con
 `PATCH /me {"isTrainer": true}` (`isTrainer` viene en `/me` y en las
-respuestas de `/auth`). Desactivarlo termina sus vínculos y anula sus
-invitaciones pendientes.
+respuestas de `/auth`). Desactivarlo termina sus vínculos con clientes
+invitados y anula sus invitaciones pendientes; los clientes administrados (ver
+abajo) se quedan, sin acceso hasta reactivarlo.
+
+Hay dos tipos de cliente, que conviven:
+
+- **Invitado:** tiene la app y su propia cuenta; acepta un código de invitación.
+- **Administrado** (`managed: true`): no tiene la app. Lo crea el entrenador
+  con un id generado por el teléfono. Es un usuario sin correo ni contraseña
+  (no puede iniciar sesión; la base lo garantiza) más un vínculo activo, así
+  que todas las rutas `/trainer/clients/{cid}/...` le sirven igual.
 
 | Ruta | Quién | Qué hace |
 |---|---|---|
@@ -133,12 +143,32 @@ invitaciones pendientes.
 | `GET /trainer/invitations`, `DELETE /trainer/invitations/{id}` | entrenador | pendientes (sin el código, que solo se guarda como hash) y anular |
 | `GET /invitations/{code}` | cliente | `{trainer: {id, name}}` para confirmar |
 | `POST /invitations/{code}/accept` | cliente | crea el vínculo; repetirlo responde lo mismo |
-| `GET /trainer/clients?tz=` | entrenador | `[{id, name, linkedAt, lastSessionAt, sessionsThisWeek}]` (sin correo; la semana empieza el lunes en `tz`, por omisión UTC) |
-| `GET`, `DELETE /trainer/clients/{cid}` | entrenador | un cliente; terminar el vínculo |
+| `GET /trainer/clients?tz=` | entrenador | `[{id, name, linkedAt, lastSessionAt, sessionsThisWeek, managed}]` (sin correo; la semana empieza el lunes en `tz`, por omisión UTC) |
+| `GET`, `DELETE /trainer/clients/{cid}` | entrenador | un cliente; invitado: terminar el vínculo; administrado: **borrarlo con todos sus datos** |
+| `POST /trainer/clients {id, name}` | entrenador | crea un cliente administrado (201); el mismo `id` otra vez responde 200 con el mismo; un `id` ajeno, `409 id_conflict`; nombre de 1 a 80 caracteres |
+| `PATCH /trainer/clients/{cid} {name}` | entrenador | renombrar un administrado; invitado: `403 client_not_managed` |
+| `POST /trainer/clients/{cid}/claim-code` | entrenador | `{code, url, expiresAt}` para que el administrado reclame su cuenta: 8 caracteres, un solo uso, 7 días, `url` = `repcounter://claim/{code}`; crear otro anula el anterior. Invitado: `403 client_not_managed` |
+| `GET /claims/{code}` | cualquiera, **sin sesión** | `{trainer: {name}, client: {name}, sessions}`; `404 claim_not_found`, `410 claim_expired`, `410 claim_used` |
+| `POST /auth/register`, `POST /auth/google` con `claimCode` | quien no tiene cuenta | el administrado **se convierte** en la cuenta: mismo id e historial, vínculo activo; responde como un registro normal. Correo ya registrado: `409 email_taken` y el código sigue libre |
+| `POST /claims/{code}/accept` | quien ya tiene cuenta | mueve rutinas y sesiones (con series) a su cuenta, deja un vínculo activo con el entrenador (el que hubiera) y borra al administrado: `{trainer: {id, name}, movedRoutines, movedSessions}`; repetirlo responde lo mismo; el propio entrenador: `422 own_claim` |
 | `GET /me/trainers`, `DELETE /me/trainers/{tid}` | cliente | sus entrenadores; terminar el vínculo |
 
-Las invitaciones y su vista previa tienen límite de intentos por IP (20 cada
-15 minutos).
+Las invitaciones, los códigos de reclamo y sus vistas previas tienen límite de
+intentos por IP (20 cada 15 minutos). El código de reclamo se guarda como HMAC
+con otro prefijo que el de invitación: uno no sirve por el otro.
+
+**Clientes administrados, reglas extra:**
+
+- Mientras el entrenador tenga el modo entrenador apagado, sus administrados
+  (y sus códigos de reclamo) responden `404`; al reactivarlo vuelven.
+- Borrar la cuenta del entrenador borra a sus administrados con sus datos.
+- Tras aceptar un reclamo desde una cuenta existente, `/trainer/clients/{idViejo}/...`
+  responde `410 {"error": {"code": "client_moved", "clientId": "<id nuevo>", "name": "..."}}`
+  (mientras el vínculo con el id nuevo siga activo; si no, `404`). Las sesiones
+  conservan su id: reintentar subirlas a `/trainer/clients/{idNuevo}/sessions`
+  responde `200 duplicate`.
+- Ninguna ruta de acceso (login, Google, contraseña olvidada, refresh) encuentra
+  a un administrado.
 
 **Actuar sobre un cliente:** las mismas rutas y formas que las propias, bajo
 `/trainer/clients/{cid}`: `routines` (`GET ?since=`, `GET/PUT/DELETE /{id}`),
