@@ -147,6 +147,8 @@ private struct ClientNameDialog: View {
 struct ManagedClientActions: View {
     let client: ClientRef
     @Environment(GymRepository.self) private var repo
+    @Environment(RepositoryHub.self) private var repositories
+    @Environment(WorkoutCenter.self) private var workouts
     @Environment(TrainerController.self) private var trainer
     @Environment(\.colors) private var c
 
@@ -186,6 +188,8 @@ struct ManagedClientActions: View {
         let trainer = self.trainer
         let name = self.name
         let repo = self.repo
+        let repositories = self.repositories
+        let workouts = self.workouts
         Task {
             // The person may have claimed it meanwhile (then it is theirs:
             // the screen offers Desvincular instead).
@@ -195,23 +199,41 @@ struct ManagedClientActions: View {
                 return
             }
             let n = repo.sessions.count
+            let running = workouts.workout(for: client)
             let ok = await confirm(
                 title: "¿Eliminar a \(name)?",
                 message: "Se borrará \(name) y todo su historial (\(n) \(plural(n, "sesión", "sesiones"))). "
-                    + "No se puede deshacer.",
+                    + "No se puede deshacer."
+                    + (running == nil ? ""
+                        : " Su entrenamiento en curso se termina: podrás guardar sus series en tu historial."),
                 confirmLabel: "Eliminar",
                 destructive: true
             )
             guard ok else { return }
+            // Ended first, so nothing is recorded into an account that is
+            // going away. Saved but not committed until the server answers.
+            let session = running.flatMap { workouts.finish($0.id) }
             do {
                 try await trainer.deleteClient(client)
                 Router.shared.popToFirst()
                 Router.shared.homeTab = .clients
-                showMessage("Eliminaste a \(name) y su historial.")
-            } catch is NetworkError {
-                showMessage("Necesitas internet para eliminar un cliente.")
+                if let session, await askKeepClientSessions(
+                    title: "Entrenamiento de \(name)",
+                    message: "Lo que \(name) hizo hoy se borró con su historial. Puedes guardarlo en el tuyo."
+                ) {
+                    moveToMyHistory([session], from: client, into: repositories.me)
+                    showMessage("Eliminaste a \(name). Su entrenamiento de hoy quedó en tu historial.")
+                } else {
+                    showMessage("Eliminaste a \(name) y su historial.")
+                }
             } catch {
-                if !trainer.handleClientLost(error, client) { showMessage(TrainerController.message(error)) }
+                // Still their client: the workout stays in their history.
+                if let session { repo.commitSession(session.id) }
+                if error is NetworkError {
+                    showMessage("Necesitas internet para eliminar un cliente.")
+                } else if !trainer.handleClientLost(error, client) {
+                    showMessage(TrainerController.message(error))
+                }
             }
         }
     }
@@ -284,8 +306,9 @@ struct ClientAccessScreen: View {
 /// screens give way to the new client's, and the list is refreshed. Called
 /// whenever a client moves and whenever the screens change.
 @MainActor
-func settleMovedClients(trainer: TrainerController, repositories: RepositoryHub) {
-    for move in trainer.movedClients where !movingClients.contains(move.old.id) && !recordingFor(move.old) {
+func settleMovedClients(trainer: TrainerController, repositories: RepositoryHub, workouts: WorkoutCenter) {
+    for move in trainer.movedClients
+    where !movingClients.contains(move.old.id) && !recordingFor(move.old, workouts: workouts) {
         movingClients.insert(move.old.id)
         let router = Router.shared
         if let first = router.path.firstIndex(where: { $0.client == move.old }) {

@@ -13,6 +13,7 @@ struct ConnectionScreen: View {
     let then: WorkoutSpec?
 
     @Environment(SensorService.self) private var sensor
+    @Environment(WorkoutCenter.self) private var workouts
     @Environment(\.colors) private var c
     @State private var left = false
     /// Opened while connected: stay to show the sensor until it changes.
@@ -29,6 +30,8 @@ struct ConnectionScreen: View {
         let router = Router.shared
         if popOnConnect {
             if connected, let then {
+                // The workout starts now, with the sensor there to calibrate.
+                workouts.start(then)
                 router.replaceTop(with: .workout(then))
             } else {
                 router.pop()

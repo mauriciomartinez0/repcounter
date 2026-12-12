@@ -352,6 +352,7 @@ struct RoutineDetailScreen: View {
     @Environment(TrainerController.self) private var trainer
     @Environment(CatalogStore.self) private var catalog
     @Environment(SensorService.self) private var sensor
+    @Environment(WorkoutCenter.self) private var workouts
     @Environment(\.colors) private var c
 
     var body: some View {
@@ -402,7 +403,7 @@ struct RoutineDetailScreen: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     BottomAction {
                         PrimaryButton("Empezar entrenamiento", action: items.isEmpty ? nil : {
-                            startRoutine(routine, repo: repo, sensor: sensor)
+                            startRoutine(routine, repo: repo, sensor: sensor, workouts: workouts)
                         })
                     }
                 }

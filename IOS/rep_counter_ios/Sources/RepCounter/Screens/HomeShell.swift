@@ -21,11 +21,15 @@ struct HomeShell: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay {
             GeometryReader { geo in
-                FloatingTabBar(tabs: tabs, selected: $router.homeTab)
-                    // 24 from the edge of the screen, a little into the home
-                    // indicator's area; 12 on phones without one.
-                    .padding(.bottom, geo.safeAreaInsets.bottom > 0 ? -10 : 12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                VStack(spacing: 8) {
+                    // The way back to the workouts in progress, if any.
+                    ActiveWorkoutsPill()
+                    FloatingTabBar(tabs: tabs, selected: $router.homeTab)
+                }
+                // 24 from the edge of the screen, a little into the home
+                // indicator's area; 12 on phones without one.
+                .padding(.bottom, geo.safeAreaInsets.bottom > 0 ? -10 : 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
         }

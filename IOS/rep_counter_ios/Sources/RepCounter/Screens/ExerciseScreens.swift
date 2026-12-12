@@ -326,6 +326,7 @@ struct ExerciseDetailScreen: View {
     @Environment(GymRepository.self) private var repo
     @Environment(CatalogStore.self) private var catalog
     @Environment(SensorService.self) private var sensor
+    @Environment(WorkoutCenter.self) private var workouts
     @Environment(\.colors) private var c
     /// The alternative picked; nil means `exercise`.
     @State private var pickedId: String?
@@ -427,7 +428,8 @@ struct ExerciseDetailScreen: View {
             // A fresh scroll position for each tab and exercise.
             .id("\(current.id) \(tab.label)")
             PrimaryButton("Empezar", height: 56, fontSize: 17) {
-                startWorkout(WorkoutSpec(kind: .free(current, weightKg: weight), client: repo.client), sensor: sensor)
+                startWorkout(WorkoutSpec(kind: .free(current, weightKg: weight), client: repo.client), sensor: sensor,
+                             workouts: workouts)
             }
             .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 12, trailing: kGutter))
         }

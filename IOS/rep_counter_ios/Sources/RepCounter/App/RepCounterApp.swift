@@ -42,6 +42,8 @@ final class AppServices {
     let sensor: SensorService
     /// Trainer mode and the user's trainers.
     let trainer: TrainerController
+    /// The workouts in progress, one per person at most.
+    let workouts: WorkoutCenter
 
     init(baseUrl: String) {
         api = ApiClient(baseUrl: baseUrl, tokens: KeychainTokenStore())
@@ -52,6 +54,7 @@ final class AppServices {
         settings = SettingsController()
         sensor = SensorService(simulated: AppConfig.simulateSensor)
         trainer = TrainerController(api: api, repositories: repositories)
+        workouts = WorkoutCenter(repositories: repositories, sensor: sensor, settings: settings)
     }
 
     func load() {
@@ -195,13 +198,19 @@ struct RootView: View {
         .environment(services.settings)
         .environment(services.sensor)
         .environment(services.trainer)
+        .environment(services.workouts)
         .preferredColorScheme(colors.isDark && !router.limeScreen ? .dark : .light)
         .tint(colors.ink)
         .onChange(of: services.auth.signedIn) { wasSignedIn, signedIn in
             // Back to the login screen whenever the session ends: signing out,
             // or the server rejecting the session (password changed elsewhere,
             // token stolen).
-            if wasSignedIn && !signedIn { router.reset(to: .login) }
+            if wasSignedIn && !signedIn {
+                // Signing out ends them first (see SettingsScreen); an expired
+                // session leaves nowhere to save them.
+                services.workouts.discardAll()
+                router.reset(to: .login)
+            }
             if signedIn { Task { await services.trainer.refreshTrainers() } }
             offerCodes()
         }
@@ -211,6 +220,8 @@ struct RootView: View {
         .onChange(of: services.trainer.goneClients) { _, _ in settleGone() }
         .onChange(of: services.trainer.movedClients) { _, _ in settleGone() }
         .onChange(of: router.path) { _, _ in settleGone() }
+        // A workout that ended in the background can free its client too.
+        .onChange(of: services.workouts.workouts.map(\.id)) { _, _ in settleGone() }
         .task {
             offerCodes()
             if services.auth.signedIn { await services.trainer.refreshTrainers() }
@@ -235,8 +246,9 @@ struct RootView: View {
     }
 
     private func settleGone() {
-        settleGoneClients(trainer: services.trainer, repositories: services.repositories, user: services.auth.user)
-        settleMovedClients(trainer: services.trainer, repositories: services.repositories)
+        settleGoneClients(trainer: services.trainer, repositories: services.repositories,
+                          workouts: services.workouts, user: services.auth.user)
+        settleMovedClients(trainer: services.trainer, repositories: services.repositories, workouts: services.workouts)
     }
 
     @ViewBuilder
@@ -266,7 +278,11 @@ struct RouteScreen: View {
             // Whose account this is, on every screen of a client's, so the
             // trainer never records a workout in the wrong one.
             .safeAreaInset(edge: .top, spacing: 0) {
-                if let client = route.client, !route.isClientHome { ClientBanner(client: client) }
+                VStack(spacing: 0) {
+                    if let client = route.client, !route.isClientHome { ClientBanner(client: client) }
+                    // The way back to the workouts in progress.
+                    if route.showsWorkoutsPill { ActiveWorkoutsPill().padding(.bottom, 4) }
+                }
             }
     }
 
