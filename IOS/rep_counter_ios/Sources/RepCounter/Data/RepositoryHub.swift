@@ -38,12 +38,23 @@ final class RepositoryHub {
     /// asking for one gets an empty stand-in instead of a repository that
     /// would only hear "not found" again.
     @ObservationIgnored private var unlinked: Set<String> = []
+    /// The user is not a trainer right now (trainer mode off): the server
+    /// answers no client route, so no client's repository opens or syncs.
+    /// Their copies (clients without the app, with what is pending) stay on
+    /// this phone until trainer mode is on again.
+    @ObservationIgnored private(set) var clientsPaused = false
+    /// Clients revived and synced again in the last minute (see reviveClient).
+    @ObservationIgnored private var revivedRecently: Set<String> = []
 
     /// A client's link ended (on the client's side, or from another phone).
     /// The client's repository stopped syncing but keeps its copy until
     /// `forgetClient`, once nothing is being recorded for the client and its
     /// unsent sessions were kept or discarded.
     @ObservationIgnored var onClientGone: ((ClientRef) -> Void)?
+    /// A client without the app claimed their data into their own account,
+    /// now under another id (old ref, new ref). Their repository stopped
+    /// syncing; `moveClient` carries what is pending to the new id.
+    @ObservationIgnored var onClientMoved: ((ClientRef, ClientRef) -> Void)?
     /// The server refused a change because of who manages it; the message
     /// says why (see GymRepository.onRefused).
     @ObservationIgnored var onRefused: ((String) -> Void)?
@@ -65,7 +76,7 @@ final class RepositoryHub {
         guard let client else { return me }
         // Also a client just gone: its screens keep the same repository.
         if userId != nil, let cached = clients[client.id] { return cached }
-        guard let userId, !unlinked.contains(client.id) else {
+        guard let userId, !unlinked.contains(client.id), !clientsPaused else {
             if let placeholder = placeholders[client.id] { return placeholder }
             let placeholder = GymRepository(api: api, store: store, catalog: catalog, owner: .client(client))
             placeholders[client.id] = placeholder
@@ -80,6 +91,10 @@ final class RepositoryHub {
         repo.onClientGone = { [weak self] repo in
             guard let ref = repo.client else { return }
             self?.onClientGone?(ref)
+        }
+        repo.onClientMoved = { [weak self] repo, to in
+            guard let ref = repo.client else { return }
+            self?.onClientMoved?(ref, to)
         }
         clients[client.id] = repo
         repo.switchUser(userId)
@@ -96,6 +111,81 @@ final class RepositoryHub {
         }
     }
 
+    /// The server answered that `client` moved to `to` (outside a sync).
+    func clientMoved(_ client: ClientRef, to: ClientRef) {
+        if let repo = clients[client.id] {
+            repo.markClientMoved(to: to)
+        } else {
+            onClientMoved?(client, to)
+        }
+    }
+
+    /// `old` now lives under `new`'s id: the changes this phone could not
+    /// upload for `old` go to `new`'s repository (session and routine ids
+    /// stay the same on the server), and `old`'s copy is deleted.
+    func moveClient(_ old: ClientRef, to new: ClientRef) {
+        guard let userId else { return }
+        unlinked.remove(new.id)
+        placeholders.removeValue(forKey: new.id)
+        let source: GymRepository
+        if let repo = clients[old.id] {
+            source = repo
+        } else {
+            // Not open: its copy on this phone, if any, still has its changes.
+            source = GymRepository(api: api, store: store, catalog: catalog, owner: .client(old))
+            source.markClientMovedQuietly(userId: userId, to: new)
+        }
+        let target = clients[new.id] ?? open(new, userId: userId)
+        if source.pendingChanges > 0 { target.adoptPending(from: source) }
+        forgetClient(old)
+        source.discardUserData()
+        // A copy of the new id kept from before may predate what moved in.
+        Task { await target.refetchAll() }
+    }
+
+    /// Follows whether `userId` is a trainer. Off: every client's
+    /// repository stops (its copy stays on disk). On again: the clients with
+    /// changes waiting open and sync. Before that user's data is loaded, it
+    /// only takes note.
+    func setClientsPaused(_ paused: Bool, for userId: String?) {
+        guard paused != clientsPaused else { return }
+        clientsPaused = paused
+        guard let userId, userId == self.userId else { return }
+        if paused {
+            dropClients()
+        } else {
+            placeholders = [:]
+            openClientsWithPendingChanges(userId)
+        }
+    }
+
+    /// The server said "not found" for a client this phone still knows as
+    /// one of the trainer's (a client without the app): not gone after all.
+    /// Its repository closes, keeping its copy, and opens again from disk
+    /// the next time it is asked for.
+    func reviveClient(_ client: ClientRef) {
+        unlinked.remove(client.id)
+        placeholders.removeValue(forKey: client.id)
+        guard let repo = clients[client.id] else { return }
+        if clientsPaused {
+            clients.removeValue(forKey: client.id)
+            repo.switchUser(nil)
+        } else {
+            // Same instance: screens that hold it keep saving to it. One
+            // sync now, so what waits goes up without another change.
+            // At most once a minute: a server that keeps answering "not
+            // found" while listing the client must not loop.
+            repo.clearClientGone()
+            guard !revivedRecently.contains(client.id) else { return }
+            revivedRecently.insert(client.id)
+            Task { [weak self] in
+                await repo.sync()
+                try? await Task.sleep(for: .seconds(60))
+                self?.revivedRecently.remove(client.id)
+            }
+        }
+    }
+
     /// The link with `client` ended: deletes this phone's copy of the
     /// client's data, pending changes included (the server would refuse
     /// them), and stops asking the server about the client.
@@ -108,8 +198,14 @@ final class RepositoryHub {
         unlinked.insert(client.id)
     }
 
-    /// Every link ended (trainer mode turned off): deletes the copies of all
-    /// the clients.
+    /// Links ended (trainer mode turned off): deletes the copies of these
+    /// clients, the ones known to have the app. Any other copy (a client
+    /// without the app, or one whose kind is unknown) stays.
+    func forgetClients(_ ids: Set<String>) {
+        for id in ids { forgetClient(ClientRef(id: id, name: "")) }
+    }
+
+    /// Every link ended: deletes the copies of all the clients.
     func forgetAllClients() {
         for repo in clients.values { repo.discardUserData() }
         unlinked.formUnion(clients.keys)
@@ -148,7 +244,17 @@ final class RepositoryHub {
 
     /// Changes not yet on the server, the clients' included.
     var pendingChanges: Int {
-        me.pendingChanges + clients.values.reduce(0) { $0 + $1.pendingChanges }
+        me.pendingChanges + clients.values.reduce(0) { $0 + $1.pendingChanges } + pausedPendingChanges
+    }
+
+    /// Trainer mode off: what waits in the copies of clients without the
+    /// app, which no repository holds now (signing out would delete it).
+    private var pausedPendingChanges: Int {
+        guard clientsPaused, let userId else { return 0 }
+        let base = "users/\(userId)/clients"
+        return store.folders(base).reduce(0) { sum, id in
+            sum + ((readJSON("\(base)/\(id)/outbox.json") as? [Any])?.count ?? 0)
+        }
     }
 
     /// Loads the data of `userId` (nil when signed out).
@@ -164,6 +270,7 @@ final class RepositoryHub {
     /// they sync and count as pending.
     private func openClientsWithPendingChanges(_ userId: String) {
         let base = "users/\(userId)/clients"
+        guard !clientsPaused else { return }
         for id in store.folders(base) {
             let folder = "\(base)/\(id)"
             guard let outbox = readJSON("\(folder)/outbox.json") as? [Any], !outbox.isEmpty else { continue }

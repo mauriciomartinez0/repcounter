@@ -102,6 +102,8 @@ struct LoginScreen: View {
             SecondaryButton("Continuar con Google", height: 56, fontSize: 17, action: busy ? nil : {
                 run { try await auth.signInWithGoogle() }
             })
+            Spacer().frame(height: 16)
+            TrainerCodeEntry()
             Spacer(minLength: 24)
             AuthSwitchLine(question: "¿No tienes cuenta?", action: "Crear cuenta") {
                 Router.shared.push(.register)
@@ -118,6 +120,7 @@ struct LoginScreen: View {
 struct RegisterScreen: View {
     @Environment(\.colors) private var c
     @Environment(AuthController.self) private var auth
+    @Environment(TrainerController.self) private var trainer
     @State private var name = ""
     @State private var email = ""
     @State private var password = ""
@@ -140,7 +143,31 @@ struct RegisterScreen: View {
     }
 
     private func submit() {
-        run { try await auth.signUp(name, email, password) }
+        // With a claim pending, the new account takes over the history the
+        // trainer recorded; it is not offered again once signed in.
+        guard let claim = trainer.pendingClaim else {
+            return run { try await auth.signUp(name, email, password) }
+        }
+        let who = trainer.claimPreview?.trainerName ?? "tu entrenador"
+        trainer.offeringCode = true
+        busy = true
+        Task {
+            defer {
+                busy = false
+                trainer.offeringCode = false
+            }
+            do {
+                try await auth.signUp(name, email, password, claimCode: claim)
+                trainer.clearPendingClaim()
+                showMessage("Listo: ya ves el historial que registró \(who).")
+                goToConnectionAfterAuth()
+            } catch let error as AuthError {
+                // A code that can never work is dropped: the account can be
+                // created without it. An email in use keeps it for Entrar.
+                if let code = error.code, code.hasPrefix("claim_") { trainer.clearPendingClaim() }
+                showMessage(error.message)
+            } catch {}
+        }
     }
 
     var body: some View {
@@ -148,6 +175,8 @@ struct RegisterScreen: View {
             RoundButton(.back, label: "Volver a iniciar sesión", background: c.raised) { Router.shared.pop() }
             Spacer().frame(height: 16)
             ScreenTitle("Crea tu cuenta")
+            Spacer().frame(height: 16)
+            TrainerCodeEntry(registering: true)
             Spacer().frame(height: 24)
             AppTextField(label: "Nombre", hint: "Cómo te llamas", text: $name, focus: $nameFocused,
                          contentType: .name, capitalization: .words, submitLabel: .next,

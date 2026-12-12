@@ -55,6 +55,8 @@ enum Route: Hashable {
     case devCapture(String)
     /// A trainer's client: their routines, history and progress.
     case clientDetail(ClientRef)
+    /// A code for a client without the app to claim their data with.
+    case clientAccess(ClientRef)
     /// The trainer's invitations: create one, see and revoke the pending.
     case invitations
 
@@ -68,7 +70,7 @@ enum Route: Hashable {
              .summary(_, _, let client), .manualSession(let client), .progress(_, let client),
              .routineProgress(_, let client), .routineLibrary(let client), .libraryProgram(_, let client):
             client
-        case .clientDetail(let client):
+        case .clientDetail(let client), .clientAccess(let client):
             client
         case .register, .settings, .picker, .devPanel, .devCapture, .invitations:
             nil
@@ -78,6 +80,7 @@ enum Route: Hashable {
     /// The first screen of a client, which already says who it is.
     var isClientHome: Bool {
         if case .clientDetail = self { return true }
+        if case .clientAccess = self { return true }
         return false
     }
 }

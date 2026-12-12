@@ -65,8 +65,10 @@ struct TagPill: View {
 /// user's list, or, for a trainer, the client's routines.
 @MainActor
 func routineOwnerTag(_ routine: Routine, in repo: GymRepository, trainer: TrainerController) -> String? {
-    if repo.client != nil {
-        return trainer.canManage(routine, in: repo) ? "Asignada por ti" : "Del cliente"
+    if let client = repo.client {
+        // A client without the app: every routine is the trainer's anyway.
+        if trainer.canManage(routine, in: repo) { return trainer.isManaged(client) ? nil : "Asignada por ti" }
+        return "Del cliente"
     }
     return trainer.isFromTrainer(routine, in: repo) ? "De tu entrenador" : nil
 }
@@ -105,7 +107,7 @@ func formatRelativeDay(_ d: Date, now: Date = Date()) -> String {
 /// Something is being recorded for `client`: a workout, its summary before
 /// "Listo", or a session typed by hand. Those screens stay until finished.
 @MainActor
-private func recordingFor(_ client: ClientRef) -> Bool {
+func recordingFor(_ client: ClientRef) -> Bool {
     Router.shared.path.contains { route in
         switch route {
         case .workout(let spec): spec.client == client
@@ -215,10 +217,10 @@ struct ClientsTab: View {
         VStack(spacing: 0) {
             TabHeader(title: "Clientes") {
                 if trainer.clients?.isEmpty != true {
-                    TextAction(label: "Invitar", colorKey: \.ink, weight: .semibold, size: 17) {
-                        Router.shared.push(.invitations)
+                    TextAction(label: "Agregar", colorKey: \.ink, weight: .semibold, size: 17) {
+                        addClient(trainer: trainer)
                     }
-                    .accessibilityLabel("Invitar a un cliente")
+                    .accessibilityLabel("Agregar un cliente")
                 }
             }
             ScrollView {
@@ -249,7 +251,9 @@ struct ClientsTab: View {
                     ForEach(Array(clients.enumerated()), id: \.element.id) { i, client in
                         if i > 0 { RowDivider() }
                         ListRow(client.name, subtitle: subtitle(client), semibold: true, chevron: true,
-                                action: { Router.shared.push(.clientDetail(client.ref)) })
+                                action: { Router.shared.push(.clientDetail(client.ref)) }) {
+                            if client.managed { NoAppBadge() }
+                        }
                     }
                 }
             }
@@ -271,12 +275,13 @@ struct ClientsTab: View {
                     .font(.text(20, .semibold))
                     .foregroundStyle(c.ink)
                 Text("Invita a alguien con un código. Al aceptarlo podrás registrar sus entrenamientos, "
-                    + "ver su progreso y asignarle rutinas.")
+                    + "ver su progreso y asignarle rutinas. Si no usa la app, créalo solo con su nombre.")
                     .font(.text(15))
                     .foregroundStyle(c.ink2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            PrimaryButton("Invitar cliente") { Router.shared.push(.invitations) }
+            PrimaryButton("Invitar a alguien con la app") { Router.shared.push(.invitations) }
+            SecondaryButton("Crear cliente sin app") { addClientWithoutApp(trainer: trainer) }
         }
         .padding(.top, 8)
     }
@@ -335,9 +340,10 @@ struct ClientDetailScreen: View {
             BackHeader()
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    ScreenTitle(client.name, subtitle: summary?.linkedAt.map {
+                    ScreenTitle(summary?.name ?? client.name, subtitle: summary?.linkedAt.map {
                         "Cliente desde el \(formatShortDate($0))"
                     })
+                    if summary?.managed == true { NoAppBadge() }
                     HStack(spacing: 12) {
                         StatTile(label: "Esta semana", value: "\(weekCount)",
                                  unit: plural(weekCount, "sesión", "sesiones"))
@@ -355,10 +361,15 @@ struct ClientDetailScreen: View {
                     case .history: HistoryContent()
                     case .progress: ProgressContent()
                     }
-                    ListCard {
-                        ListRow("Desvincular a \(client.name)", icon: .close, titleColor: c.red, action: unlink)
+                    if summary?.managed == true {
+                        ManagedClientActions(client: client)
+                            .padding(.top, 12)
+                    } else {
+                        ListCard {
+                            ListRow("Desvincular a \(client.name)", icon: .close, titleColor: c.red, action: unlink)
+                        }
+                        .padding(.top, 12)
                     }
-                    .padding(.top, 12)
                 }
                 .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 24, trailing: kGutter))
             }
@@ -452,9 +463,7 @@ struct ClientDetailScreen: View {
                 section = .routines
                 showMessage("Asignaste \"\(picked.name)\" a \(client.name).")
             } catch {
-                if let error = error as? ApiError, GymRepository.isClientGone(error) {
-                    repositories.clientGone(client)
-                } else {
+                if !trainer.handleClientLost(error, client) {
                     showMessage(TrainerController.message(error))
                 }
             }

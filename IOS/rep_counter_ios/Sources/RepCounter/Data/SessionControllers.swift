@@ -9,6 +9,8 @@ import Observation
 
 struct AuthError: Error {
     let message: String
+    /// The API's error code, when the screen needs it (a claim code).
+    var code: String? = nil
 }
 
 @MainActor
@@ -21,6 +23,9 @@ final class AuthController {
 
     /// The repository follows the signed-in user.
     @ObservationIgnored var onUserChanged: ((String?) -> Void)?
+    /// Every new profile (trainer mode may have changed), before
+    /// `onUserChanged` when the user changes too.
+    @ObservationIgnored var onProfileChanged: ((UserProfile) -> Void)?
 
     private(set) var user: UserProfile?
 
@@ -84,16 +89,20 @@ final class AuthController {
         try await authenticate("/auth/login", ["email": email.trimmed, "password": password])
     }
 
-    func signUp(_ name: String, _ email: String, _ password: String) async throws {
+    /// With `claimCode`, the account takes over the history a trainer
+    /// recorded for this person (a client without the app).
+    func signUp(_ name: String, _ email: String, _ password: String, claimCode: String? = nil) async throws {
         if name.trimmed.isEmpty {
             throw AuthError(message: "Escribe tu nombre.")
         }
         try validate(email, password, newPassword: true)
-        try await authenticate("/auth/register", [
+        var body: JSON = [
             "name": name.trimmed,
             "email": email.trimmed,
             "password": password,
-        ])
+        ]
+        if let claimCode { body["claimCode"] = TrainerController.normalized(claimCode) }
+        try await authenticate("/auth/register", body, claiming: claimCode != nil)
     }
 
     func signInWithGoogle() async throws {
@@ -102,7 +111,7 @@ final class AuthController {
         throw AuthError(message: "El acceso con Google todavía no está disponible.")
     }
 
-    private func authenticate(_ path: String, _ body: JSON) async throws {
+    private func authenticate(_ path: String, _ body: JSON, claiming: Bool = false) async throws {
         do {
             let response = try await api.post(path, body: body, auth: false)
             let json = try require(response.body as? JSON, "body")
@@ -110,6 +119,10 @@ final class AuthController {
             sessionExpired = false
             setUser(try UserProfile(json: try require(json["user"] as? JSON, "user")))
         } catch let error as ApiError {
+            // A claim code that does not work, in the app's words.
+            if claiming && (error.code.hasPrefix("claim_") || error.code == "email_taken") {
+                throw AuthError(message: TrainerController.message(error), code: error.code)
+            }
             throw AuthError(message: error.message)
         } catch let error as NetworkError {
             throw AuthError(message: error.message)
@@ -144,6 +157,7 @@ final class AuthController {
     private func setUser(_ profile: UserProfile) {
         let changed = profile.id != user?.id
         user = profile
+        onProfileChanged?(profile)
         if let data = try? JSONSerialization.data(withJSONObject: profile.toJSON()) {
             prefs.set(String(data: data, encoding: .utf8), forKey: Self.kUser)
         }

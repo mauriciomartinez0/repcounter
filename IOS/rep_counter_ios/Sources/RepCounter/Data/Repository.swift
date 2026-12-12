@@ -121,6 +121,11 @@ final class GymRepository {
     @ObservationIgnored private var refetchSessions = false
     /// Set once the server said this client is not linked anymore.
     private(set) var clientGone = false
+    /// A client without the app who claimed their data into an account of
+    /// their own: the server answers for them under this new id. Sync stops
+    /// here, like `clientGone`, and RepositoryHub moves what is pending.
+    private(set) var clientMovedTo: ClientRef?
+    @ObservationIgnored var onClientMoved: ((GymRepository, ClientRef) -> Void)?
 
     init(api: ApiClient, store: FileLocalStore, catalog: CatalogStore, owner: RepositoryOwner = .me) {
         self.api = api
@@ -187,6 +192,7 @@ final class GymRepository {
         refetchRoutines = false
         refetchSessions = false
         clientGone = false
+        clientMovedTo = nil
 
         guard userId != nil else { return }
         routines = (readJSON(file("routines")) as? [Any] ?? [])
@@ -499,7 +505,7 @@ final class GymRepository {
     }
 
     func sync() async {
-        guard userId != nil, !clientGone else { return }
+        guard userId != nil, !clientGone, clientMovedTo == nil else { return }
         if let running {
             // A change arrived mid-sync: run once more when this one ends.
             again = true
@@ -520,7 +526,7 @@ final class GymRepository {
     }
 
     private func syncOnce() async {
-        guard let user = userId, !clientGone else { return }
+        guard let user = userId, !clientGone, clientMovedTo == nil else { return }
         retryTask?.cancel()
         syncStatus = .syncing
         let check: () throws -> Void = { [weak self] in
@@ -550,6 +556,13 @@ final class GymRepository {
         } catch let error as ApiError where Self.isClientGone(error) && client != nil {
             if userId != user { return }
             markClientGone()
+        } catch let error as ApiError where Self.movedClient(error) != nil && client != nil {
+            if userId != user { return }
+            markClientMoved(to: Self.movedClient(error)!)
+        } catch let error as ApiError where Self.notTrainer(error) && client != nil {
+            // Kept as is, without retrying: RepositoryHub pauses the clients.
+            if userId != user { return }
+            syncStatus = .idle
         } catch let error as ApiError {
             if userId != user { return }
             // 401 here means the session ended; AuthController already reacted.
@@ -577,6 +590,13 @@ final class GymRepository {
         onClientGone?(self)
     }
 
+    /// "Not found" did not mean the link ended (a client without the app
+    /// while trainer mode was off, or the list could not confirm it): back
+    /// to normal. The next sync (a change, pull to refresh) tries again.
+    func clearClientGone() {
+        clientGone = false
+    }
+
     /// Sessions recorded on this phone that never reached the server.
     func unsyncedSessions() -> [WorkoutSession] {
         let ids = Set(outbox.filter { $0.type == "uploadSession" }.map(\.id))
@@ -586,6 +606,82 @@ final class GymRepository {
     /// A client's route answered that the trainer cannot reach the client.
     static func isClientGone(_ error: ApiError) -> Bool {
         error.status == 404 && error.code == "client_not_found"
+    }
+
+    /// 410 client_moved: the client claimed their data into their own
+    /// account, now under another id. The new ref, or nil for any other error.
+    static func movedClient(_ error: ApiError) -> ClientRef? {
+        guard error.status == 410, error.code == "client_moved",
+              let id = jsonString(error.details["clientId"]), !id.isEmpty else { return nil }
+        return ClientRef(id: id, name: jsonString(error.details["name"]) ?? "")
+    }
+
+    /// The trainer cannot use this client's routes anymore (gone or moved):
+    /// the error stops the sync instead of being taken as a refusal.
+    private static func lostClient(_ error: ApiError) -> Bool {
+        isClientGone(error) || movedClient(error) != nil || notTrainer(error)
+    }
+
+    /// Trainer mode is off: nothing of a client can be done now, but nothing
+    /// queued is wrong either (it goes up when trainer mode is on again).
+    private static func notTrainer(_ error: ApiError) -> Bool {
+        error.status == 403 && error.code == "not_trainer"
+    }
+
+    /// The client moved to `ref` (see `clientMovedTo`). Changes still save on
+    /// this phone, so a workout in progress ends normally before they move.
+    func markClientMoved(to ref: ClientRef) {
+        guard client != nil, userId != nil, clientMovedTo == nil, !clientGone else { return }
+        clientMovedTo = ref
+        debounceTask?.cancel()
+        retryTask?.cancel()
+        syncStatus = .idle
+        onClientMoved?(self, ref)
+    }
+
+    /// Fetches routines and sessions whole: data that joined this account
+    /// on the server (a claimed history) may be older than the cursors.
+    func refetchAll() async {
+        refetchRoutines = true
+        refetchSessions = true
+        await sync()
+    }
+
+    /// Loads this client's copy on this phone to hand it over, without
+    /// syncing it: the client already moved to `ref`.
+    func markClientMovedQuietly(userId: String, to ref: ClientRef) {
+        switchUser(userId)
+        // Before the sync switchUser scheduled gets to run.
+        clientMovedTo = ref
+    }
+
+    /// Takes over the changes `old` could not upload (a client who moved to
+    /// this repository's id): the same routines and sessions, same ids, so
+    /// they go up here instead.
+    func adoptPending(from old: GymRepository) {
+        guard userId != nil, old !== self else { return }
+        for op in old.outbox where op.type != "favorite" {
+            switch op.type {
+            case "putRoutine":
+                guard let routine = old.routine(op.id) else { continue }
+                replaceRoutine(routine)
+            case "deleteRoutine":
+                routines.removeAll { $0.id == op.id }
+            case "uploadSession", "editSession":
+                guard let session = old.sessions.first(where: { $0.id == op.id }) else { continue }
+                replaceSession(session)
+            case "deleteSession":
+                sessions.removeAll { $0.id == op.id }
+            default:
+                continue
+            }
+            outbox.removeAll { $0.type == op.type && $0.id == op.id }
+            outbox.append(Op(op.type, op.id, on: op.on, ready: op.ready))
+        }
+        saveRoutines()
+        saveSessions()
+        saveOutbox()
+        scheduleSync(immediately: true)
     }
 
     /// Refusals because of who manages the data.
@@ -630,7 +726,7 @@ final class GymRepository {
             if op.type == "deleteRoutine" {
                 do {
                     _ = try await api.delete(path("/routines/\(op.id)"))
-                } catch let error as ApiError where error.isPermanent && !Self.isClientGone(error) {
+                } catch let error as ApiError where error.isPermanent && !Self.lostClient(error) {
                     // Already gone or refused for good: nothing to retry.
                     _ = refused(error, routine: true)
                 }
@@ -656,11 +752,11 @@ final class GymRepository {
                 }
             } catch let error as ApiError {
                 try check()
-                if error.status == 410 {
+                if Self.lostClient(error) {
+                    throw error
+                } else if error.status == 410 {
                     // Deleted on another phone.
                     routines.removeAll { $0.id == op.id }
-                } else if Self.isClientGone(error) {
-                    throw error
                 } else if refused(error, routine: true) {
                     // Undone when the routines are fetched again below.
                 } else if error.isPermanent {
@@ -718,7 +814,7 @@ final class GymRepository {
             if op.type == "deleteSession" {
                 do {
                     _ = try await api.delete(path("/sessions/\(op.id)"))
-                } catch let error as ApiError where error.isPermanent && !Self.isClientGone(error) {
+                } catch let error as ApiError where error.isPermanent && !Self.lostClient(error) {
                     // Already gone: nothing to retry.
                     _ = refused(error, routine: false)
                 }
@@ -746,11 +842,11 @@ final class GymRepository {
                 }
             } catch let error as ApiError {
                 try check()
-                if error.status == 410 {
+                if Self.lostClient(error) {
+                    throw error
+                } else if error.status == 410 {
                     // Deleted on another phone.
                     sessions.removeAll { $0.id == op.id }
-                } else if Self.isClientGone(error) {
-                    throw error
                 } else if refused(error, routine: false) {
                     // Undone when the sessions are fetched again below.
                 } else if error.status == 404 {

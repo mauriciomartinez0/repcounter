@@ -5,6 +5,7 @@ struct SettingsScreen: View {
     @Environment(AuthController.self) private var auth
     @Environment(SettingsController.self) private var settings
     @Environment(SensorService.self) private var sensor
+    @Environment(TrainerController.self) private var trainer
     @Environment(\.colors) private var c
 
     /// Tries to upload pending changes first (the clients' too, for a
@@ -25,6 +26,9 @@ struct SettingsScreen: View {
             if !ok { return }
         }
         sensor.cancel()
+        // Codes from links were for this person, not whoever signs in next.
+        trainer.clearPendingCode()
+        trainer.clearPendingClaim()
         repositories.discardUserData()
         // The app returns to the login screen on its own when the session ends.
         await auth.signOut()
