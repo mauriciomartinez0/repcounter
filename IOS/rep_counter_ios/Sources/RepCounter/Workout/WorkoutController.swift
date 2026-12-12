@@ -209,8 +209,12 @@ final class WorkoutController {
     /// Another workout has the sensor (see WorkoutCenter): nothing is read
     /// from the board or sent to it until `resume`. Rests go on.
     private(set) var suspended = false
-    /// Called once when the rest of a suspended routine ends; the next set
-    /// waits until the workout has the sensor again.
+    /// Its screen is in the stack. Off screen it keeps the sensor and a set
+    /// under way goes on, but no new set starts on its own (someone else's
+    /// warm-up would be counted): it waits for `screenAppeared`.
+    @ObservationIgnored var onScreen = true
+    /// Called once when the rest of a routine ends while suspended or off
+    /// screen; the next set waits for the workout to be on screen again.
     @ObservationIgnored var onRestOver: (() -> Void)?
 
     /// `choices`: alternatives picked before starting, by the item's index in
@@ -344,7 +348,8 @@ final class WorkoutController {
     var restRemaining: Int { max(0, (restTotal ?? 0) - restElapsed) }
 
     /// The planned rest is over and the next set has not started: it only
-    /// stays so while suspended (with the sensor it starts on its own).
+    /// stays so while suspended or off screen (otherwise it starts on its
+    /// own).
     var restOver: Bool { phase == .resting && restTotal != nil && restRemaining <= 0 }
 
     /// Mean velocity of the last finished set.
@@ -638,9 +643,9 @@ final class WorkoutController {
             guard let self, self.phase == .resting else { return }
             self.now = Date()
             guard !self.isFree && self.restRemaining <= 0 else { return }
-            if self.suspended {
-                // The sensor is another workout's: the next set waits for
-                // `resume`, and the clock stops at zero.
+            if self.suspended || !self.onScreen {
+                // The sensor is another workout's, or nobody is looking: the
+                // next set waits for the screen, and the clock stops at zero.
                 self.restTicker.cancel()
                 self.onRestOver?()
             } else {
@@ -1071,6 +1076,20 @@ final class WorkoutController {
             suspended = true
         }
         calibrated = false
+    }
+
+    /// Its screen is back. Suspended, it takes the sensor again (`resume`).
+    /// If it kept the sensor, everything goes on as it was, and a rest that
+    /// ended meanwhile starts the next set now, calibrating first: the
+    /// sensor may have been moved while nobody was looking.
+    func screenAppeared() {
+        onScreen = true
+        if suspended {
+            resume()
+        } else if phase == .resting && !isFree && restRemaining <= 0 {
+            calibrated = false
+            startNextSet()
+        }
     }
 
     /// The workout has the sensor again. The board's reference belongs to

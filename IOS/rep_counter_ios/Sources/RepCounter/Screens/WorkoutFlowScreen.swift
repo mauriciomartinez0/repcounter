@@ -341,12 +341,10 @@ struct WorkoutFlowScreen: View {
         }
         .onDisappear {
             Router.shared.limeScreen = false
-            // Left (back, a chip, the pill elsewhere), not just covered by the
-            // picker or the connection screen: the workout goes on in the
-            // background without the sensor, so nothing done meanwhile is
-            // counted for it. A set with reps under way is recorded (they
-            // were done); one without reps waits to calibrate again.
-            if !Router.shared.path.contains(route) { center.release(spec.id) }
+            // Left (back, a chip), not just covered by the picker or the
+            // connection screen: the workout goes on exactly as it was, set
+            // under way included, but starts no new set until it is back.
+            if !Router.shared.path.contains(route) { center.screenLeft(spec.id) }
         }
     }
 }

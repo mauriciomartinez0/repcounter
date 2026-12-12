@@ -2,10 +2,11 @@
 // once (two clients alternating sets on the same machine, say), at most one
 // workout per person: the user or one of their clients.
 //
-// They share one sensor. Only the workout on screen (or covered by the
-// picker or the connection screen) listens to it; the others are suspended
-// (see WorkoutController.suspend): their rest clocks run, but they never
-// read the board or send it anything.
+// They share one sensor. Only the focused workout, the one last on screen,
+// listens to it, even after its screen is left: a set under way keeps
+// counting, but no new set starts until its screen is back. The others are
+// suspended (see WorkoutController.suspend): their rest clocks run, but they
+// never read the board or send it anything.
 //
 // The center owns the controllers: one is created when its workout starts
 // and disposed when it ends, whatever screens come and go in between.
@@ -77,10 +78,12 @@ final class WorkoutCenter {
 
     /// In the order they started.
     private(set) var workouts: [ActiveWorkout] = []
-    /// The workout on screen, or the last one that was: the pill leads back
-    /// to it. It has the sensor only while its screen is in the stack (see
-    /// `release`); nil before any starts and after it ends.
+    /// The workout that has the sensor: the one on screen, or the last one
+    /// that was (the pill leads back to it). Nil before any starts and after
+    /// it ends.
     private(set) var focusedId: UUID?
+    /// The workout whose screen is in the stack, if any.
+    private(set) var visibleId: UUID?
     /// Most recently focused first: where to go back after a summary.
     @ObservationIgnored private var recent: [UUID] = []
     /// Specs of workouts already ended. A route still carrying one (say, it
@@ -168,7 +171,8 @@ final class WorkoutCenter {
 
     /// Gives the sensor to workout `id` (its screen appeared). The one that
     /// had it closes or rewinds its set (see WorkoutController.suspend). One
-    /// released before resumes and calibrates again.
+    /// that kept the sensor off screen goes on as it was, and starts the set
+    /// that was waiting for its screen.
     func focus(_ id: UUID) {
         guard let target = workout(id: id) else { return }
         if focusedId != id {
@@ -177,16 +181,18 @@ final class WorkoutCenter {
             focusedId = id
             previous?.controller.suspend()
         }
+        visibleId = id
         noteRecent(id)
-        target.controller.resume()
+        target.controller.screenAppeared()
     }
 
-    /// The screen of workout `id` left the stack: it lets go of the sensor,
-    /// so nothing done meanwhile (someone else's warm-up) is counted for it,
-    /// and its next set waits like a background one. It stays focused, for
-    /// the pill to lead back to it.
-    func release(_ id: UUID) {
-        workout(id: id)?.controller.suspend()
+    /// The screen of workout `id` left the stack (not just covered by the
+    /// picker or the connection screen). It keeps the sensor and its set
+    /// goes on, but it starts no new set on its own until its screen is
+    /// back (see WorkoutController.onScreen).
+    func screenLeft(_ id: UUID) {
+        if visibleId == id { visibleId = nil }
+        workout(id: id)?.controller.onScreen = false
     }
 
     /// Ends workout `id`: saves what was done (see WorkoutController.finish)
@@ -199,6 +205,7 @@ final class WorkoutCenter {
         ended.insert(id)
         recent.removeAll { $0 == id }
         if focusedId == id { focusedId = nil }
+        if visibleId == id { visibleId = nil }
         let session = active.controller.finish(save: save)
         active.controller.dispose()
         return session
@@ -228,6 +235,7 @@ final class WorkoutCenter {
         }
         workouts = []
         focusedId = nil
+        visibleId = nil
         recent = []
     }
 
@@ -236,7 +244,7 @@ final class WorkoutCenter {
         recent.insert(id, at: 0)
     }
 
-    /// The rest of a workout without the sensor ended: a haptic and a note
+    /// The rest of a workout that is not on screen ended: a haptic and a note
     /// with whose it is. Rests ending close together share one message
     /// ("Terminó el descanso de B y C") and one haptic.
     private func restOver(_ id: UUID) {

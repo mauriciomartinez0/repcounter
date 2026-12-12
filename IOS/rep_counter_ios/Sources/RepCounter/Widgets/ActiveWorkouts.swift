@@ -44,7 +44,7 @@ struct WorkoutSwitcher: View {
 
     /// Who else trains: the user or a client without a workout in progress.
     /// Then the usual way: their routines, or a free workout. This one goes
-    /// on in the background meanwhile, without the sensor.
+    /// on in the background meanwhile, as it was, until another one starts.
     private func addAnother() {
         // A client who claimed their data is busy under the new id too
         // (see WorkoutCenter.workout(for:)).
