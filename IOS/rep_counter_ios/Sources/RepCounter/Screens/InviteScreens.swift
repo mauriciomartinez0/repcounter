@@ -294,6 +294,7 @@ struct TrainerModeSection: View {
     @Environment(AuthController.self) private var auth
     @Environment(TrainerController.self) private var trainer
     @Environment(RepositoryHub.self) private var repositories
+    @Environment(WorkoutCenter.self) private var workouts
     @Environment(\.colors) private var c
     @State private var busy = false
 
@@ -307,6 +308,21 @@ struct TrainerModeSection: View {
             // accounts, to keep in the user's history if wanted.
             var keep: [(ClientRef, [WorkoutSession])] = []
             if !on {
+                // Clients' workouts in progress end first, saved as they
+                // are, so they count below like any other session.
+                let running = workouts.workouts.filter { $0.client != nil }
+                if !running.isEmpty {
+                    let n = running.count
+                    let ok = await confirm(
+                        title: "¿Terminar \(plural(n, "el entrenamiento", "los entrenamientos")) en curso?",
+                        message: "Para desactivar el modo entrenador se \(plural(n, "termina", "terminan")) "
+                            + "\(describeWorkouts(running)). Se guardan las series que ya se hicieron.",
+                        confirmLabel: "Terminar y seguir",
+                        destructive: true
+                    )
+                    guard ok else { return }
+                    workouts.endAll { $0.client != nil }
+                }
                 // What can still go up does, before the links end.
                 await repositories.syncAll()
                 // Clients without the app are not unlinked: their copies

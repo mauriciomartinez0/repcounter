@@ -6,12 +6,26 @@ struct SettingsScreen: View {
     @Environment(SettingsController.self) private var settings
     @Environment(SensorService.self) private var sensor
     @Environment(TrainerController.self) private var trainer
+    @Environment(WorkoutCenter.self) private var workouts
     @Environment(\.colors) private var c
 
-    /// Tries to upload pending changes first (the clients' too, for a
+    /// Ends the workouts in progress, if the user agrees, saving what was
+    /// done. Then tries to upload pending changes (the clients' too, for a
     /// trainer); if some cannot go up, asks before deleting them along with
     /// this phone's copy of the account.
     private func signOut() async {
+        if !workouts.workouts.isEmpty {
+            let n = workouts.workouts.count
+            let ok = await confirm(
+                title: "¿Terminar \(plural(n, "el entrenamiento", "los entrenamientos")) en curso?",
+                message: "Para cerrar sesión se \(plural(n, "termina", "terminan")) "
+                    + "\(describeWorkouts(workouts.workouts)). Se guardan las series que ya se hicieron.",
+                confirmLabel: "Terminar y seguir",
+                destructive: true
+            )
+            if !ok { return }
+            workouts.endAll()
+        }
         if repositories.pendingChanges > 0 { await repositories.syncAll() }
         let pending = repositories.pendingChanges
         if pending > 0 {
