@@ -262,7 +262,17 @@ async def sync_sessions(conn: AsyncConnection, scope: Scope, since: datetime) ->
     rows = await cur.fetchall()
     has_more = len(rows) == SYNC_PAGE
     if has_more:
-        server_time = rows[-1]["updated_at"]
+        # La página nunca termina a la mitad de un grupo con la misma hora: se
+        # agregan todas las que faltan de ese grupo (sin límite) y el cursor
+        # siguiente empieza justo después. Si no, con más de SYNC_PAGE filas
+        # iguales la sincronización repetiría la misma página para siempre.
+        last = rows[-1]["updated_at"]
+        cur = await conn.execute(
+            _SELECT + " WHERE s.user_id = %s AND s.updated_at = %s AND NOT (s.id = ANY(%s))",
+            (scope.owner_id, last, [r["id"] for r in rows]),
+        )
+        rows += await cur.fetchall()
+        server_time = last + timedelta(microseconds=1)
     return SessionChanges(
         sessions=[_session(r) for r in rows], server_time=server_time, has_more=has_more
     )
