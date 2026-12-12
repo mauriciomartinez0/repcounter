@@ -34,7 +34,7 @@ struct WorkoutSwitcher: View {
                     guard workout.id != current else { return }
                     tick()
                     // Its screen takes the sensor when it appears.
-                    Router.shared.replaceTop(with: .workout(workout.spec))
+                    Router.shared.switchToWorkout(workout.spec)
                 }
             }
             RoundButton(.plus, label: "Entrenar a otra persona", action: addAnother)
@@ -43,14 +43,15 @@ struct WorkoutSwitcher: View {
     }
 
     /// Who else trains: the user or a client without a workout in progress.
-    /// Then the usual way: their routines, or a free workout. This one keeps
-    /// going in the background meanwhile.
+    /// Then the usual way: their routines, or a free workout. This one goes
+    /// on in the background meanwhile, without the sensor.
     private func addAnother() {
-        let busy = Set(center.workouts.map { $0.client?.id ?? "" })
+        // A client who claimed their data is busy under the new id too
+        // (see WorkoutCenter.workout(for:)).
         let clients = (trainer.clients ?? []).map(\.ref)
-            .filter { !busy.contains($0.id) && !trainer.isGone($0) && !trainer.isMoving($0) }
+            .filter { center.workout(for: $0) == nil && !trainer.isGone($0) && !trainer.isMoving($0) }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        let meFree = !busy.contains("")
+        let meFree = center.workout(for: nil) == nil
         Task {
             let choice: WhoChoice? = await OverlayCenter.shared.sheet { finish in
                 AnyView(WhoSheet(meFree: meFree, clients: clients, finish: finish))

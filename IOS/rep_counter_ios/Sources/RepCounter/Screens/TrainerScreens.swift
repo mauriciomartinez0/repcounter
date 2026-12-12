@@ -141,10 +141,8 @@ func settleGoneClients(trainer: TrainerController, repositories: RepositoryHub, 
 private func settle(_ client: ClientRef, trainer: TrainerController, repositories: RepositoryHub,
                     user: UserProfile?) async {
     let router = Router.shared
-    if let first = router.path.firstIndex(where: { $0.client == client }) {
-        for route in router.path[first...] { router.blocked.remove(route) }
-        router.path = Array(router.path.prefix(first))
-    }
+    // Another person's workout or summary above them stays (see leaveScreens).
+    router.leaveScreens(of: client)
     if router.path.isEmpty && router.root == .home {
         router.homeTab = HomeTab.visible(for: user).contains(.clients) ? .clients : .routines
     }
@@ -232,7 +230,7 @@ struct ClientsTab: View {
                     .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 24, trailing: kGutter))
             }
             .refreshable { await trainer.refreshClients() }
-            .contentMargins(.bottom, kTabBarInset, for: .scrollContent)
+            .tabBarMargin()
         }
         .task { await trainer.refreshClients() }
         .onChange(of: Router.shared.homeTab) { _, tab in

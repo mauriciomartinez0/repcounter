@@ -54,7 +54,7 @@ final class AppServices {
         settings = SettingsController()
         sensor = SensorService(simulated: AppConfig.simulateSensor)
         trainer = TrainerController(api: api, repositories: repositories)
-        workouts = WorkoutCenter(repositories: repositories, sensor: sensor, settings: settings)
+        workouts = WorkoutCenter(repositories: repositories, sensor: sensor, settings: settings, trainer: trainer)
     }
 
     func load() {

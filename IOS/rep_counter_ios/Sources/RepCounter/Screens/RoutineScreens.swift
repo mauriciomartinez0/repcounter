@@ -245,7 +245,7 @@ struct RoutinesTab: View {
             }
             .padding(EdgeInsets(top: 12, leading: kGutter, bottom: 16, trailing: kGutter))
         }
-        .contentMargins(.bottom, kTabBarInset, for: .scrollContent)
+        .tabBarMargin()
     }
 }
 
@@ -323,7 +323,7 @@ private struct RoutineOrderList: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 0)
-        .contentMargins(.bottom, kTabBarInset, for: .scrollContent)
+        .tabBarMargin()
     }
 
     private func arrow(_ icon: AppIconKind, _ label: String, _ action: (() -> Void)?) -> some View {

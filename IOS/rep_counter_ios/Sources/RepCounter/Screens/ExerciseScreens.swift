@@ -3,12 +3,13 @@ import SwiftUI
 /// "Ejercicios" tab: explore the catalog and open an exercise.
 struct CatalogTab: View {
     @Environment(GymRepository.self) private var repo
+    @Environment(\.tabBarInset) private var tabBarInset
 
     var body: some View {
         VStack(spacing: 0) {
             TabHeader(title: "Ejercicios")
             ExerciseBrowser { Router.shared.push(.exerciseDetail($0, client: repo.client)) }
-                .environment(\.browserBottomInset, kTabBarInset)
+                .environment(\.browserBottomInset, tabBarInset)
         }
     }
 }

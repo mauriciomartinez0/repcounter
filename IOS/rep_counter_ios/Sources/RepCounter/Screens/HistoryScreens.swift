@@ -103,7 +103,7 @@ struct HistoryTab: View {
                 HistoryContent()
                     .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 24, trailing: kGutter))
             }
-            .contentMargins(.bottom, kTabBarInset, for: .scrollContent)
+            .tabBarMargin()
         }
     }
 }
@@ -155,7 +155,7 @@ struct ProgressTab: View {
                 ProgressContent()
                     .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 24, trailing: kGutter))
             }
-            .contentMargins(.bottom, kTabBarInset, for: .scrollContent)
+            .tabBarMargin()
         }
     }
 }

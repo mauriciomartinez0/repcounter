@@ -2,9 +2,10 @@
 // once (two clients alternating sets on the same machine, say), at most one
 // workout per person: the user or one of their clients.
 //
-// They share one sensor. Only the focused workout, the one last on screen,
-// listens to it; the others are suspended (see WorkoutController.suspend):
-// their rest clocks run, but they never read the board or send it anything.
+// They share one sensor. Only the workout on screen (or covered by the
+// picker or the connection screen) listens to it; the others are suspended
+// (see WorkoutController.suspend): their rest clocks run, but they never
+// read the board or send it anything.
 //
 // The center owns the controllers: one is created when its workout starts
 // and disposed when it ends, whatever screens come and go in between.
@@ -71,40 +72,57 @@ final class WorkoutCenter {
     @ObservationIgnored private let repositories: RepositoryHub
     @ObservationIgnored private let sensor: SensorService
     @ObservationIgnored private let settings: SettingsController
+    /// For clients who claimed their data: same person, new id.
+    @ObservationIgnored private let trainer: TrainerController
 
     /// In the order they started.
     private(set) var workouts: [ActiveWorkout] = []
-    /// The one that has the sensor; nil before any starts and after it ends.
+    /// The workout on screen, or the last one that was: the pill leads back
+    /// to it. It has the sensor only while its screen is in the stack (see
+    /// `release`); nil before any starts and after it ends.
     private(set) var focusedId: UUID?
     /// Most recently focused first: where to go back after a summary.
     @ObservationIgnored private var recent: [UUID] = []
     /// Specs of workouts already ended. A route still carrying one (say, it
     /// was under another screen) must not start it again.
     @ObservationIgnored private var ended: Set<UUID> = []
-    /// When the last "rest over" alert went off; they come one at a time.
+    /// When the current "rest over" alert went off, and whose rests it
+    /// names: the ones that end close together share one message.
     @ObservationIgnored private var lastAlert = Date.distantPast
+    @ObservationIgnored private var alerted: [ClientRef?] = []
 
-    init(repositories: RepositoryHub, sensor: SensorService, settings: SettingsController) {
+    init(repositories: RepositoryHub, sensor: SensorService, settings: SettingsController,
+         trainer: TrainerController) {
         self.repositories = repositories
         self.sensor = sensor
         self.settings = settings
+        self.trainer = trainer
     }
 
     var focused: ActiveWorkout? { focusedId.flatMap(workout(id:)) }
 
     func workout(id: UUID) -> ActiveWorkout? { workouts.first { $0.id == id } }
 
-    /// The workout in progress for `client`, or for the user with nil.
-    func workout(for client: ClientRef?) -> ActiveWorkout? { workouts.first { $0.client == client } }
+    /// The workout in progress for `client`, or for the user with nil. A
+    /// client who claimed their data is the same person under either id.
+    func workout(for client: ClientRef?) -> ActiveWorkout? {
+        workouts.first { samePerson($0.client, client) }
+    }
+
+    private func samePerson(_ a: ClientRef?, _ b: ClientRef?) -> Bool {
+        guard let a, let b else { return a == nil && b == nil }
+        return a == b || trainer.movedClients.contains { move in
+            (move.old == a && move.new == b) || (move.old == b && move.new == a)
+        }
+    }
 
     /// The workout to show after one ends: the one focused last.
     var next: ActiveWorkout? { recent.lazy.compactMap(workout(id:)).first ?? workouts.last }
 
-    /// `spec` already ended: its route is stale.
-    func hasEnded(_ spec: WorkoutSpec) -> Bool { ended.contains(spec.id) }
-
     /// Starts the workout of `spec`, which takes the sensor. Already started,
-    /// it is only focused.
+    /// it is only focused. If the same person already has another one in
+    /// progress, that one is returned instead: one workout per person. With
+    /// `spec.replaces`, that workout is ended first (saved, no summary).
     @discardableResult
     func start(_ spec: WorkoutSpec) -> ActiveWorkout? {
         if workout(id: spec.id) != nil {
@@ -112,6 +130,16 @@ final class WorkoutCenter {
             return workout(id: spec.id)
         }
         guard !ended.contains(spec.id) else { return nil }
+        if let old = spec.replaces, let replaced = workout(id: old) {
+            if endAll(where: { $0.id == old }) > 0 {
+                showMessage(replaced.client.map { "Se guardó el entrenamiento de \($0.name)." }
+                    ?? "Se guardó tu entrenamiento.")
+            }
+        }
+        if let running = workout(for: spec.client) {
+            focus(running.id)
+            return running
+        }
         // The repository of the person it is for: a client's, or the user's.
         let repository = repositories.repository(for: spec.client)
         let controller: WorkoutController
@@ -139,7 +167,8 @@ final class WorkoutCenter {
     }
 
     /// Gives the sensor to workout `id` (its screen appeared). The one that
-    /// had it closes or rewinds its set (see WorkoutController.suspend).
+    /// had it closes or rewinds its set (see WorkoutController.suspend). One
+    /// released before resumes and calibrates again.
     func focus(_ id: UUID) {
         guard let target = workout(id: id) else { return }
         if focusedId != id {
@@ -152,16 +181,25 @@ final class WorkoutCenter {
         target.controller.resume()
     }
 
+    /// The screen of workout `id` left the stack: it lets go of the sensor,
+    /// so nothing done meanwhile (someone else's warm-up) is counted for it,
+    /// and its next set waits like a background one. It stays focused, for
+    /// the pill to lead back to it.
+    func release(_ id: UUID) {
+        workout(id: id)?.controller.suspend()
+    }
+
     /// Ends workout `id`: saves what was done (see WorkoutController.finish)
     /// and lets it go. Nil when no set was completed. The session is
-    /// committed by the summary's "Listo", as before.
-    func finish(_ id: UUID) -> WorkoutSession? {
+    /// committed by the summary's "Listo", as before. Without `save` the
+    /// session is only returned (see WorkoutController.finish).
+    func finish(_ id: UUID, save: Bool = true) -> WorkoutSession? {
         guard let index = workouts.firstIndex(where: { $0.id == id }) else { return nil }
         let active = workouts.remove(at: index)
         ended.insert(id)
         recent.removeAll { $0 == id }
         if focusedId == id { focusedId = nil }
-        let session = active.controller.finish()
+        let session = active.controller.finish(save: save)
         active.controller.dispose()
         return session
     }
@@ -198,14 +236,31 @@ final class WorkoutCenter {
         recent.insert(id, at: 0)
     }
 
-    /// The rest of a workout in the background ended: a haptic and a note
-    /// with whose it is. Several at once make a single alert.
+    /// The rest of a workout without the sensor ended: a haptic and a note
+    /// with whose it is. Rests ending close together share one message
+    /// ("Terminó el descanso de B y C") and one haptic.
     private func restOver(_ id: UUID) {
-        guard let active = workout(id: id), id != focusedId else { return }
+        guard let active = workout(id: id) else { return }
         let now = Date()
-        guard now.timeIntervalSince(lastAlert) > 2 else { return }
+        if now.timeIntervalSince(lastAlert) > 4 {
+            alerted = []
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
         lastAlert = now
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
-        showMessage(active.client.map { "Terminó el descanso de \($0.name)." } ?? "Terminó tu descanso.")
+        if !alerted.contains(where: { $0 == active.client }) { alerted.append(active.client) }
+        showMessage(Self.restOverMessage(alerted))
+    }
+
+    /// "Terminó tu descanso y el de Ana", "Terminó el descanso de B y C".
+    private static func restOverMessage(_ owners: [ClientRef?]) -> String {
+        let me = owners.contains { $0 == nil }
+        let names = owners.compactMap { $0?.name }
+        let list = names.count > 1
+            ? names.dropLast().joined(separator: ", ") + " y " + names[names.count - 1]
+            : names.first ?? ""
+        if me {
+            return names.isEmpty ? "Terminó tu descanso." : "Terminó tu descanso y el de \(list)."
+        }
+        return "Terminó el descanso de \(list)."
     }
 }

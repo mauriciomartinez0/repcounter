@@ -972,8 +972,9 @@ final class WorkoutController {
     }
 
     /// Ends the workout. Returns the saved session, or nil when no set was
-    /// completed.
-    func finish() -> WorkoutSession? {
+    /// completed. Without `save` it is only returned: for an account that is
+    /// already gone, so nothing is written into it.
+    func finish(save: Bool = true) -> WorkoutSession? {
         // A set in progress with reps counts. Ending the workout does not wait
         // for the analysis: the set keeps its live count. In the other phases
         // the sensor's count belongs to no set.
@@ -1009,7 +1010,7 @@ final class WorkoutController {
             sets: records,
             plannedExercises: routine?.items.count ?? 0
         )
-        repository.saveSession(session)
+        if save { repository.saveSession(session) }
         return session
     }
 

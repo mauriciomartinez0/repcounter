@@ -210,11 +210,11 @@ struct ManagedClientActions: View {
                 destructive: true
             )
             guard ok else { return }
-            // Ended first, so nothing is recorded into an account that is
-            // going away. Saved but not committed until the server answers.
-            let session = running.flatMap { workouts.finish($0.id) }
             do {
                 try await trainer.deleteClient(client)
+                // Only now, and without saving into the account that just
+                // went: what was done is offered for the trainer's history.
+                let session = running.flatMap { workouts.finish($0.id, save: false) }
                 Router.shared.popToFirst()
                 Router.shared.homeTab = .clients
                 if let session, await askKeepClientSessions(
@@ -227,8 +227,7 @@ struct ManagedClientActions: View {
                     showMessage("Eliminaste a \(name) y su historial.")
                 }
             } catch {
-                // Still their client: the workout stays in their history.
-                if let session { repo.commitSession(session.id) }
+                // Still their client: the workout goes on.
                 if error is NetworkError {
                     showMessage("Necesitas internet para eliminar un cliente.")
                 } else if !trainer.handleClientLost(error, client) {
@@ -310,11 +309,9 @@ func settleMovedClients(trainer: TrainerController, repositories: RepositoryHub,
     for move in trainer.movedClients
     where !movingClients.contains(move.old.id) && !recordingFor(move.old, workouts: workouts) {
         movingClients.insert(move.old.id)
-        let router = Router.shared
-        if let first = router.path.firstIndex(where: { $0.client == move.old }) {
-            for route in router.path[first...] { router.blocked.remove(route) }
-            router.path = Array(router.path.prefix(first)) + [.clientDetail(move.new)]
-        }
+        // Another person's workout or summary above them stays (see
+        // leaveScreens).
+        Router.shared.leaveScreens(of: move.old, replacingWith: [.clientDetail(move.new)])
         repositories.moveClient(move.old, to: move.new)
         trainer.clientMoveSettled(move.old)
         movingClients.remove(move.old.id)

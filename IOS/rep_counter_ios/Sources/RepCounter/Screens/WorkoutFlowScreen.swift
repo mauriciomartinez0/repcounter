@@ -6,18 +6,20 @@ import SwiftUI
 @MainActor
 func startWorkout(_ spec: WorkoutSpec, sensor: SensorService, workouts: WorkoutCenter) {
     Task {
-        guard await makeRoom(for: spec.client, workouts: workouts) else { return }
+        guard let spec = await makeRoom(for: spec, workouts: workouts) else { return }
         openNewWorkout(spec, sensor: sensor, workouts: workouts)
     }
 }
 
 /// Makes sure the sensor is connected, then starts the workout and opens it.
-/// Without the sensor, the connection screen starts it once connected.
+/// Without the sensor, the connection screen starts it once connected. The
+/// workout it replaces, if any, ends only then (see WorkoutCenter.start).
 @MainActor
 private func openNewWorkout(_ spec: WorkoutSpec, sensor: SensorService, workouts: WorkoutCenter) {
     if sensor.connected {
-        workouts.start(spec)
-        Router.shared.push(.workout(spec))
+        // The person's workout in progress, if one appeared meanwhile.
+        let started = workouts.start(spec)
+        Router.shared.push(.workout(started?.spec ?? spec))
     } else {
         Router.shared.push(.connection(then: spec))
     }
@@ -36,11 +38,11 @@ func startRoutine(_ routine: Routine, repo: GymRepository, sensor: SensorService
         let options = items[i].optionIds.compactMap(catalog.exercise)
         return options.count > 1 ? StartRow(id: i, options: options, partner: items.partner(of: i)) : nil
     }
-    var spec = WorkoutSpec(kind: .routine(routine), client: repo.client)
+    let planned = WorkoutSpec(kind: .routine(routine), client: repo.client)
     Task {
         // Before the alternatives: no point picking them to then go back to
         // the workout under way.
-        guard await makeRoom(for: spec.client, workouts: workouts) else { return }
+        guard var spec = await makeRoom(for: planned, workouts: workouts) else { return }
         if !rows.isEmpty {
             let choices: [Int: String]? = await OverlayCenter.shared.sheet { finish in
                 AnyView(StartSheet(items: items, rows: rows, finish: finish))
@@ -57,13 +59,15 @@ private enum RunningChoice {
     case resume, replace
 }
 
-/// True when a new workout for `client` (nil: the user) can start. With one
-/// already in progress for them it asks: go back to it, end it and start
-/// the new one, or neither.
+/// `spec`, ready to start, or nil when it must not. With a workout already
+/// in progress for the same person it asks: go back to it, end it and start
+/// the new one, or neither. Ending it waits until the new one really starts
+/// (`WorkoutSpec.replaces`): the alternatives or the connection can still be
+/// cancelled.
 @MainActor
-private func makeRoom(for client: ClientRef?, workouts: WorkoutCenter) async -> Bool {
-    guard let running = workouts.workout(for: client) else { return true }
-    let who = client?.name
+private func makeRoom(for spec: WorkoutSpec, workouts: WorkoutCenter) async -> WorkoutSpec? {
+    guard let running = workouts.workout(for: spec.client) else { return spec }
+    let who = spec.client?.name
     let choice: RunningChoice? = await OverlayCenter.shared.dialog { finish in
         AnyView(AppDialog(title: who.map { "Ya hay un entrenamiento en curso para \($0)" }
                               ?? "Ya tienes un entrenamiento en curso",
@@ -83,21 +87,20 @@ private func makeRoom(for client: ClientRef?, workouts: WorkoutCenter) async -> 
     switch choice {
     case .resume:
         showWorkout(running.spec)
-        return false
+        return nil
     case .replace:
         // No summary in between: what was done is saved as it is.
-        if workouts.endAll(where: { $0.id == running.id }) > 0 {
-            showMessage(who.map { "Se guardó el entrenamiento de \($0)." } ?? "Se guardó tu entrenamiento.")
-        }
-        return true
+        var replacing = spec
+        replacing.replaces = running.id
+        return replacing
     case nil:
-        return false
+        return nil
     }
 }
 
 /// Opens the screen of a workout in progress: back to it if it is in the
-/// stack, in place of the workout on screen, or else on top. It takes the
-/// sensor when its screen appears.
+/// stack, in place of the workout on screen (rebuilding the stack under its
+/// owner), or else on top. It takes the sensor when its screen appears.
 @MainActor
 func showWorkout(_ spec: WorkoutSpec) {
     let router = Router.shared
@@ -105,7 +108,7 @@ func showWorkout(_ spec: WorkoutSpec) {
         router.path = Array(router.path.prefix(index + 1))
     } else if case .workout = router.top {
         // From one workout to another: no pile of workout screens.
-        router.replaceTop(with: .workout(spec))
+        router.switchToWorkout(spec)
     } else {
         router.push(.workout(spec))
     }
@@ -198,7 +201,7 @@ struct WorkoutFlowScreen: View {
         guard let session else {
             // Nothing to show: back to another workout in progress, if any.
             if let next = center.next {
-                Router.shared.replaceTop(with: .workout(next.spec))
+                Router.shared.switchToWorkout(next.spec)
             } else {
                 Router.shared.pop()
             }
@@ -310,9 +313,15 @@ struct WorkoutFlowScreen: View {
                 center.focus(spec.id)
                 // It may have ended in the background.
                 closeIfFinished()
-            } else if !closing && center.start(spec) == nil {
-                // It already ended: a route left behind under another screen.
-                Router.shared.pop()
+            } else if !closing {
+                let started = center.start(spec)
+                if started == nil {
+                    // It already ended: a route left behind under another screen.
+                    Router.shared.pop()
+                } else if let started, started.id != spec.id {
+                    // The person already had one in progress: that one.
+                    Router.shared.replaceTop(with: .workout(started.spec))
+                }
             }
         }
         .onChange(of: workout?.lastCaptureId) { _, id in
@@ -331,8 +340,13 @@ struct WorkoutFlowScreen: View {
             }
         }
         .onDisappear {
-            // The workout goes on in the background (see WorkoutCenter).
             Router.shared.limeScreen = false
+            // Left (back, a chip, the pill elsewhere), not just covered by the
+            // picker or the connection screen: the workout goes on in the
+            // background without the sensor, so nothing done meanwhile is
+            // counted for it. A set with reps under way is recorded (they
+            // were done); one without reps waits to calibrate again.
+            if !Router.shared.path.contains(route) { center.release(spec.id) }
         }
     }
 }

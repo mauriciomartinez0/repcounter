@@ -31,8 +31,9 @@ struct ConnectionScreen: View {
         if popOnConnect {
             if connected, let then {
                 // The workout starts now, with the sensor there to calibrate.
-                workouts.start(then)
-                router.replaceTop(with: .workout(then))
+                // The person's workout in progress, if one appeared meanwhile.
+                let started = workouts.start(then)
+                router.replaceTop(with: .workout(started?.spec ?? then))
             } else {
                 router.pop()
             }

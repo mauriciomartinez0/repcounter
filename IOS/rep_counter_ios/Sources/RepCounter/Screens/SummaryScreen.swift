@@ -168,7 +168,7 @@ struct SummaryScreen: View {
             Router.shared.blocked.remove(route)
             if let next = workouts.next {
                 // Someone else is still training: back to them.
-                Router.shared.replaceTop(with: .workout(next.spec))
+                Router.shared.switchToWorkout(next.spec)
             } else {
                 Router.shared.popToStart(of: repo.client)
             }
