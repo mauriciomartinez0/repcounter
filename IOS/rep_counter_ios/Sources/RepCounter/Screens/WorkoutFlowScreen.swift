@@ -351,6 +351,17 @@ struct WorkoutFlowScreen: View {
 
 // MARK: - Shared pieces
 
+/// For a set that waits for the sensor while another person's set is being
+/// counted with it: whose set pauses when this one takes it. `action`:
+/// "empezar" or "usarlo", after "Al".
+@MainActor
+private func sensorBusyText(_ center: WorkoutCenter, action: String) -> String {
+    guard let owner = center.owner else { return "El sensor está libre." }
+    return owner.client.map {
+        "\($0.name) está haciendo una serie con el sensor. Al \(action), su serie se pausa y sigue después."
+    } ?? "Tu serie usa el sensor. Al \(action), se pausa y sigue después."
+}
+
 /// "A1 · Press de banca" in a superset, the plain name otherwise.
 private func setLabel(_ letter: String?, _ round: Int, _ exercise: Exercise) -> String {
     letter.map { "\($0)\(round) · \(exercise.name)" } ?? exercise.name
@@ -490,6 +501,7 @@ private struct CalibrationView: View {
     let workout: WorkoutController
     let onMore: () -> Void
     let onEnd: () -> Void
+    @Environment(WorkoutCenter.self) private var center
     @Environment(SensorService.self) private var sensor
     @Environment(\.colors) private var c
 
@@ -524,6 +536,20 @@ private struct CalibrationView: View {
                 .font(.text(17))
                 .foregroundStyle(c.ink2)
                 .padding(.top, 6)
+            if let paused = workout.pausedReps {
+                // Switched to someone else mid-set: it goes on from there.
+                NoteBox("Serie en pausa con \(paused) \(plural(paused, "repetición", "repeticiones")). "
+                        + "Al calibrar, sigue contando desde ahí.", kind: .sensor, icon: .sensor)
+                    .padding(.top, 16)
+            }
+            if workout.waitingForSensor {
+                // Someone else's set is being counted: not taken without asking.
+                VStack(spacing: 8) {
+                    NoteBox(sensorBusyText(center, action: "usarlo"), kind: .warning, icon: .sensor)
+                    PrimaryButton("Usar el sensor", height: 56, action: workout.takeSensor)
+                }
+                .padding(.top, 16)
+            }
             FirmwareCheck(workout: workout) { outdated in
                 if outdated { FirmwareNote(workout: workout).padding(.top, 16) }
             }
@@ -1357,6 +1383,7 @@ private struct RestView: View {
     let onMore: () -> Void
     let onChangeExercise: () -> Void
     let onEnd: () -> Void
+    @Environment(WorkoutCenter.self) private var center
     @Environment(\.colors) private var c
     /// Record picked with the A/B switch; nil means the last one.
     @State private var pickedRecord: Int?
@@ -1586,6 +1613,15 @@ private struct RestView: View {
                     PrimaryButton("Siguiente serie", height: 64, action: workout.startNextSet)
                     SecondaryButton("Cambiar ejercicio", height: 56, action: onChangeExercise)
                     TextAction(label: "Terminar entrenamiento", action: onEnd)
+                } else if workout.waitingForSensor {
+                    // The rest is over, but the sensor is counting someone
+                    // else's set: it is not taken without asking.
+                    Text(sensorBusyText(center, action: "empezar"))
+                        .font(.text(13))
+                        .foregroundStyle(c.ink2)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                    PrimaryButton("Empezar serie", height: 64, action: workout.startNextSet)
                 } else if let next = workout.next {
                     if !next.needsReady {
                         Text("Empieza sola al terminar el descanso.")

@@ -106,6 +106,15 @@ struct Finishable: Identifiable {
     let exercise: Exercise
 }
 
+/// A set under way when another person's workout took the sensor: what it
+/// had counted, to go on from after calibrating again.
+private struct PausedSet {
+    let reps: Int
+    let maxAngle: Double
+    let velocities: [Double]
+    let tracer: TraceRecorder
+}
+
 /// A timer on the main run loop that also fires while scrolling.
 @MainActor
 final class MainTimer {
@@ -175,7 +184,17 @@ final class WorkoutController {
     private var freeWeight: Double?
 
     // Live tracking of the current set.
+    /// What the board counted in this set since the last reset.
     @ObservationIgnored private var lastRepCount = 0
+    /// Reps of this set counted before a pause (see `PausedSet`); the board
+    /// counts from 0 again after it, so the set's reps are both added.
+    private(set) var repOffset = 0
+    /// The set under way when another person's workout took the sensor:
+    /// what it had counted, kept until it calibrates again and goes on.
+    @ObservationIgnored private var paused: PausedSet?
+    /// Reps of the set paused by switching to another person; nil when no
+    /// set is paused.
+    private(set) var pausedReps: Int?
     /// After asking the board to reset, packets with the old count can still
     /// arrive; they are ignored until it reports 0 (or a second passes).
     @ObservationIgnored private var awaitingResetSince: Date?
@@ -213,9 +232,19 @@ final class WorkoutController {
     /// under way goes on, but no new set starts on its own (someone else's
     /// warm-up would be counted): it waits for `screenAppeared`.
     @ObservationIgnored var onScreen = true
-    /// Called once when the rest of a routine ends while suspended or off
-    /// screen; the next set waits for the workout to be on screen again.
+    /// Called once when the rest of a routine ends off screen; the next set
+    /// waits for the workout to be on screen again.
     @ObservationIgnored var onRestOver: (() -> Void)?
+    /// Suspended and on screen, it needs the sensor now (a set is about to
+    /// calibrate): the center gives it the sensor and calls `resume`.
+    @ObservationIgnored var onNeedsSensor: (() -> Void)?
+    /// Whether it may take the sensor without being asked: not while another
+    /// person's set is being counted with it.
+    @ObservationIgnored var mayTakeSensor: (() -> Bool)?
+    /// On screen, a set needs the sensor (its rest is over, or it waits to
+    /// calibrate), but the sensor is counting another person's set: it waits
+    /// for "Empezar serie" or "Usar el sensor".
+    private(set) var waitingForSensor = false
 
     /// `choices`: alternatives picked before starting, by the item's index in
     /// `routine`.
@@ -282,12 +311,15 @@ final class WorkoutController {
     /// The item of `next` is done without the sensor.
     var nextIsManual: Bool { next?.itemIndex.map(manualItems.contains) ?? false }
 
-    /// What the sensor counted. While the sensor moves, or is not used, its
-    /// count belongs to another set.
+    /// What the sensor counted, plus what was counted before a pause. While
+    /// the sensor moves, or is not used, its count belongs to another set.
     var reps: Int {
         switch phase {
         case .transitioning, .manual: 0
-        default: max(0, sensor.state.repCount)
+        // Until the board confirms the reset, its count is the set before
+        // (or someone else's, after a pause).
+        case .counting where repOffset > 0 && awaitingResetSince != nil: repOffset
+        default: repOffset + max(0, sensor.state.repCount)
         }
     }
 
@@ -398,8 +430,12 @@ final class WorkoutController {
         manualStart = nil
         calibrated = false
         resetTracking()
-        // The sensor is another workout's: it calibrates on `resume`.
-        if suspended { return }
+        // The sensor is another workout's: it calibrates on `resume`. On
+        // screen, someone asked for this set: the sensor comes now.
+        if suspended {
+            if onScreen { onNeedsSensor?() }
+            return
+        }
         devBegin()
         dev?.event("calibrating")
         sensor.beginCalibration(profile: exercise.firmwareProfile, sensitivity: sensitivity)
@@ -410,8 +446,11 @@ final class WorkoutController {
     private func beginManual() {
         // Change phase first: cancelling can notify right back.
         phase = .manual
+        waitingForSensor = false
         calibrated = false
         resetTracking()
+        // What a paused set had counted is carried by the caller (manualStart).
+        dropPaused()
         // A capture of the calibration under way is thrown away; devBegin
         // makes a new recorder for the next set with the sensor.
         dev?.stop()
@@ -428,11 +467,28 @@ final class WorkoutController {
 
     private func resetTracking() {
         lastRepCount = 0
+        repOffset = 0
         maxAngle = 0
         velocities.removeAll()
         tracer.reset()
         liveTrace = nil
         autoFinish.cancel()
+    }
+
+    /// The paused set goes on: its reps, speeds, range and movement become
+    /// the current set's again. The board's count starts from 0 on top.
+    private func restorePaused() {
+        guard let paused else { return }
+        repOffset = paused.reps
+        maxAngle = paused.maxAngle
+        velocities = paused.velocities
+        tracer = paused.tracer
+        dropPaused()
+    }
+
+    private func dropPaused() {
+        paused = nil
+        pausedReps = nil
     }
 
     private func onSensor() {
@@ -445,6 +501,8 @@ final class WorkoutController {
                 phase = .counting
                 calibrated = true
                 resetTracking()
+                // A set paused by switching person continues from its count.
+                restorePaused()
                 resetBoardCount()
                 dev?.event("counting")
             }
@@ -519,6 +577,8 @@ final class WorkoutController {
         }
         phase = .analyzing
         let recorded = records.count
+        // The board only recorded what came after a pause.
+        let offset = repOffset
         Task { [weak self] in
             guard let self else { return }
             let analysis = await self.sensor.analyzeSet()
@@ -536,12 +596,13 @@ final class WorkoutController {
                 return
             }
             // The count is only ever corrected upwards.
-            if analysis.found > live {
-                self.review = SetReview(live: live, found: analysis.found)
+            let found = analysis.found + offset
+            if found > live {
+                self.review = SetReview(live: live, found: found)
                 self.phase = .reviewing
             } else {
-                self.analysisNote = analysis.found == live
-                    ? .matched(live) : .fewer(found: analysis.found, live: live)
+                self.analysisNote = found == live
+                    ? .matched(live) : .fewer(found: found, live: live)
                 self.recordSet(reps: live)
             }
         }
@@ -636,6 +697,7 @@ final class WorkoutController {
     private func rest(after item: Int, then planned: PlannedSet) {
         restItemIndex = item
         next = planned
+        waitingForSensor = false
         phase = .resting
         restStartedAt = Date()
         now = Date()
@@ -643,21 +705,34 @@ final class WorkoutController {
             guard let self, self.phase == .resting else { return }
             self.now = Date()
             guard !self.isFree && self.restRemaining <= 0 else { return }
-            if self.suspended || !self.onScreen {
-                // The sensor is another workout's, or nobody is looking: the
-                // next set waits for the screen, and the clock stops at zero.
+            if !self.onScreen {
+                // Nobody is looking: the next set waits for the screen, and
+                // the clock stops at zero.
                 self.restTicker.cancel()
                 self.onRestOver?()
             } else {
-                self.startNextSet()
+                self.startAfterRest()
             }
         }
+    }
+
+    /// The rest is over with the workout on screen: the next set starts,
+    /// unless the sensor is counting another person's set. Then it waits for
+    /// "Empezar serie" (`startNextSet`), which takes the sensor anyway.
+    private func startAfterRest() {
+        if suspended && !(mayTakeSensor?() ?? true) {
+            restTicker.cancel()
+            waitingForSensor = true
+            return
+        }
+        startNextSet()
     }
 
     private func transition(to planned: PlannedSet) {
         restTicker.cancel()
         restStartedAt = nil
         next = planned
+        waitingForSensor = false
         calibrated = false
         resetTracking()
         phase = .transitioning
@@ -679,6 +754,7 @@ final class WorkoutController {
         restTicker.cancel()
         restStartedAt = nil
         rested = true
+        waitingForSensor = false
         if planned.needsReady {
             transition(to: planned)
         } else {
@@ -747,6 +823,13 @@ final class WorkoutController {
         switch phase {
         case .counting where item == itemIndex && reps > 0:
             finishSet()
+        case .calibrating where item == itemIndex && paused != nil:
+            // A paused set with reps is recorded with them, like one counting.
+            autoFinish.cancel()
+            analysisNote = nil
+            cancelCalibration()
+            restorePaused()
+            recordSet(reps: repOffset)
         case .calibrating where item == itemIndex, .counting where item == itemIndex,
              .manual where item == itemIndex:
             leaveSet()
@@ -774,6 +857,7 @@ final class WorkoutController {
         analysisNote = nil
         calibrated = false
         resetTracking()
+        dropPaused()
         dev?.stop()
         dev = nil
         lastCaptureId = nil
@@ -791,14 +875,17 @@ final class WorkoutController {
         switch phase {
         case .calibrating:
             guard on else { return }
+            // A paused set goes on by hand from what it had counted.
+            let carried = pausedReps
             manualItems.insert(itemIndex)
             analysisNote = nil
             beginManual()
+            manualStart = carried
         case .counting:
             // The connection was lost: the set goes on from what was counted.
             // Not `reps`, which can still be the count of the set before.
             guard on else { return }
-            let counted = lastRepCount
+            let counted = repOffset + lastRepCount
             manualItems.insert(itemIndex)
             analysisNote = nil
             beginManual()
@@ -850,6 +937,8 @@ final class WorkoutController {
         let currentId: String
         switch phase {
         case .calibrating:
+            // Not halfway through a paused set.
+            guard paused == nil else { return nil }
             index = itemIndex
             currentId = exercise.id
         case .resting, .transitioning:
@@ -993,6 +1082,13 @@ final class WorkoutController {
         case .reviewing:
             if let review { appendRecord(reps: review.live) }
             review = nil
+        case .calibrating:
+            // A set paused by switching person counts with its reps.
+            if let reps = pausedReps {
+                restorePaused()
+                devLive = reps
+                appendRecord(reps: reps)
+            }
         default:
             break
         }
@@ -1034,13 +1130,15 @@ final class WorkoutController {
         dev = nil
     }
 
+
     // MARK: - Sharing the sensor
 
-    /// Another workout takes the sensor (see WorkoutCenter). A set under way
-    /// with reps is recorded as when finishing it, without waiting for the
-    /// analysis; one with no reps yet goes back to waiting for the sensor,
-    /// and calibrates again on `resume`. Rests, moves between exercises and
-    /// sets without the sensor just go on.
+    /// Another workout takes the sensor (see WorkoutCenter). A set being
+    /// counted pauses: its reps, speeds and movement are kept, and after
+    /// calibrating again it goes on from them (see `restorePaused`). A set
+    /// already closed on the board (analysis or review) is recorded with the
+    /// live count. Rests, moves between exercises and sets without the
+    /// sensor just go on.
     func suspend() {
         guard started, !suspended, !disposed else { return }
         // Nothing from the board reaches this workout from now on.
@@ -1053,22 +1151,31 @@ final class WorkoutController {
         dev = nil
         lastCaptureId = nil
         switch phase {
-        case .counting where lastRepCount > 0, .analyzing:
-            // While counting, what this set counted: right after the reset
-            // the board can still report the set before (see setManual).
-            // While analysing, the live count, as `finish` does. The
-            // analysis that may be on its way finds the set recorded and is
-            // ignored.
-            let live = phase == .counting ? lastRepCount : reps
+        case .analyzing:
+            // The analysis that may be on its way finds the set recorded and
+            // is ignored.
+            let live = reps
             suspended = true
             analysisNote = nil
             recordSet(reps: live)
         case .reviewing:
             suspended = true
             resolveReview(addFound: false)
-        case .calibrating, .counting:
+        case .counting:
+            // What this set counted, before the pause too. Not `reps`: right
+            // after the reset the board can still report the set before.
+            let counted = repOffset + lastRepCount
+            if counted > 0 {
+                paused = PausedSet(reps: counted, maxAngle: maxAngle, velocities: velocities, tracer: tracer)
+                pausedReps = counted
+            }
             // Change phase first: cancelling can notify right back.
             phase = .calibrating
+            resetTracking()
+            sensor.cancelCalibration()
+            suspended = true
+        case .calibrating:
+            // A set paused before stays paused.
             resetTracking()
             sensor.cancelCalibration()
             suspended = true
@@ -1078,17 +1185,26 @@ final class WorkoutController {
         calibrated = false
     }
 
-    /// Its screen is back. Suspended, it takes the sensor again (`resume`).
-    /// If it kept the sensor, everything goes on as it was, and a rest that
-    /// ended meanwhile starts the next set now, calibrating first: the
-    /// sensor may have been moved while nobody was looking.
+    /// Its screen is back. A set under way goes on as it was (with the
+    /// sensor, or paused). Suspended, it takes the sensor only if it needs it
+    /// now: a set to calibrate. A rest that ended meanwhile starts the next
+    /// set, calibrating first (the sensor may have moved), unless another
+    /// person's set is being counted: then it waits for "Empezar serie".
     func screenAppeared() {
         onScreen = true
-        if suspended {
-            resume()
-        } else if phase == .resting && !isFree && restRemaining <= 0 {
+        switch phase {
+        case .calibrating where suspended:
+            // Not from a set being counted: that waits for "Usar el sensor".
+            if mayTakeSensor?() ?? true {
+                onNeedsSensor?()
+            } else {
+                waitingForSensor = true
+            }
+        case .resting where !isFree && restRemaining <= 0:
             calibrated = false
-            startNextSet()
+            startAfterRest()
+        default:
+            break
         }
     }
 
@@ -1100,15 +1216,19 @@ final class WorkoutController {
         guard started, suspended, !disposed else { return }
         suspended = false
         calibrated = false
+        waitingForSensor = false
         listener = sensor.addListener { [weak self] in self?.onSensor() }
-        switch phase {
-        case .calibrating:
-            beginExercise()
-        case .resting:
-            // The rest ended while away: the next set starts now.
-            if !isFree && restRemaining <= 0 { startNextSet() }
-        default:
-            break
-        }
+        if phase == .calibrating { beginExercise() }
     }
+
+    /// "Usar el sensor": the set waiting to calibrate takes the sensor from
+    /// the other person's set, which pauses.
+    func takeSensor() {
+        guard suspended, onScreen, phase == .calibrating else { return }
+        onNeedsSensor?()
+    }
+
+    /// A set is being counted with the sensor (or closing on the board):
+    /// another workout must not take the sensor without being asked.
+    var countingSet: Bool { !suspended && (phase == .counting || phase == .analyzing) }
 }
