@@ -294,6 +294,7 @@ struct TrainerModeSection: View {
     @Environment(AuthController.self) private var auth
     @Environment(TrainerController.self) private var trainer
     @Environment(RepositoryHub.self) private var repositories
+    @Environment(WorkoutCenter.self) private var workouts
     @Environment(\.colors) private var c
     @State private var busy = false
 
@@ -307,6 +308,9 @@ struct TrainerModeSection: View {
             // accounts, to keep in the user's history if wanted.
             var keep: [(ClientRef, [WorkoutSession])] = []
             if !on {
+                // Clients' workouts in progress: they end once this is
+                // confirmed, saved as they are.
+                let running = workouts.workouts.filter { $0.client != nil }
                 // What can still go up does, before the links end.
                 await repositories.syncAll()
                 // Clients without the app are not unlinked: their copies
@@ -315,8 +319,11 @@ struct TrainerModeSection: View {
                     repo.client.map { !trainer.isManaged($0) } ?? false
                 }
                 let pending = clientRepos.reduce(0) { $0 + $1.pendingChanges }
-                let unsent = clientRepos.compactMap { repo in repo.client.map { ($0, repo.unsyncedSessions()) } }
-                    .filter { !$0.1.isEmpty }
+                @MainActor func unsentSessions() -> [(ClientRef, [WorkoutSession])] {
+                    clientRepos.compactMap { repo in repo.client.map { ($0, repo.unsyncedSessions()) } }
+                        .filter { !$0.1.isEmpty }
+                }
+                var unsent = unsentSessions()
                 let n = trainer.clients?.filter { !$0.managed }.count ?? 0
                 let managed = trainer.clients?.filter(\.managed).count ?? 0
                 let who = n == 0 ? "tus clientes" : n == 1 ? "tu cliente" : "tus \(n) clientes"
@@ -336,11 +343,21 @@ struct TrainerModeSection: View {
                         ? "Se anulan las invitaciones sin usar."
                         : "Termina el vínculo con \(who)\(managed > 0 ? " con la app" : "") y se anulan las "
                             + "invitaciones sin usar.")
-                        + lost + kept,
+                        + lost + kept
+                        + (running.isEmpty ? ""
+                            : " Se \(plural(running.count, "termina", "terminan")) \(describeWorkouts(running)), "
+                                + "con las series que ya se hicieron."),
                     confirmLabel: "Desactivar",
                     destructive: true
                 )
                 guard ok else { return }
+                if !running.isEmpty {
+                    // Before the links end: their sessions go up now if they
+                    // can, and are offered below like the others if not.
+                    workouts.endAll { $0.client != nil }
+                    await repositories.syncAll()
+                    unsent = unsentSessions()
+                }
                 let count = unsent.reduce(0) { $0 + $1.1.count }
                 if count > 0, await askKeepClientSessions(
                     title: "Entrenamientos sin subir",

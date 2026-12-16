@@ -245,7 +245,7 @@ struct RoutinesTab: View {
             }
             .padding(EdgeInsets(top: 12, leading: kGutter, bottom: 16, trailing: kGutter))
         }
-        .contentMargins(.bottom, kTabBarInset, for: .scrollContent)
+        .tabBarMargin()
     }
 }
 
@@ -323,7 +323,7 @@ private struct RoutineOrderList: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 0)
-        .contentMargins(.bottom, kTabBarInset, for: .scrollContent)
+        .tabBarMargin()
     }
 
     private func arrow(_ icon: AppIconKind, _ label: String, _ action: (() -> Void)?) -> some View {
@@ -352,6 +352,7 @@ struct RoutineDetailScreen: View {
     @Environment(TrainerController.self) private var trainer
     @Environment(CatalogStore.self) private var catalog
     @Environment(SensorService.self) private var sensor
+    @Environment(WorkoutCenter.self) private var workouts
     @Environment(\.colors) private var c
 
     var body: some View {
@@ -402,7 +403,7 @@ struct RoutineDetailScreen: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     BottomAction {
                         PrimaryButton("Empezar entrenamiento", action: items.isEmpty ? nil : {
-                            startRoutine(routine, repo: repo, sensor: sensor)
+                            startRoutine(routine, repo: repo, sensor: sensor, workouts: workouts)
                         })
                     }
                 }

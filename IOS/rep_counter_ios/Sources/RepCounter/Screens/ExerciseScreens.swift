@@ -3,12 +3,13 @@ import SwiftUI
 /// "Ejercicios" tab: explore the catalog and open an exercise.
 struct CatalogTab: View {
     @Environment(GymRepository.self) private var repo
+    @Environment(\.tabBarInset) private var tabBarInset
 
     var body: some View {
         VStack(spacing: 0) {
             TabHeader(title: "Ejercicios")
             ExerciseBrowser { Router.shared.push(.exerciseDetail($0, client: repo.client)) }
-                .environment(\.browserBottomInset, kTabBarInset)
+                .environment(\.browserBottomInset, tabBarInset)
         }
     }
 }
@@ -326,6 +327,7 @@ struct ExerciseDetailScreen: View {
     @Environment(GymRepository.self) private var repo
     @Environment(CatalogStore.self) private var catalog
     @Environment(SensorService.self) private var sensor
+    @Environment(WorkoutCenter.self) private var workouts
     @Environment(\.colors) private var c
     /// The alternative picked; nil means `exercise`.
     @State private var pickedId: String?
@@ -427,7 +429,8 @@ struct ExerciseDetailScreen: View {
             // A fresh scroll position for each tab and exercise.
             .id("\(current.id) \(tab.label)")
             PrimaryButton("Empezar", height: 56, fontSize: 17) {
-                startWorkout(WorkoutSpec(kind: .free(current, weightKg: weight), client: repo.client), sensor: sensor)
+                startWorkout(WorkoutSpec(kind: .free(current, weightKg: weight), client: repo.client), sensor: sensor,
+                             workouts: workouts)
             }
             .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 12, trailing: kGutter))
         }

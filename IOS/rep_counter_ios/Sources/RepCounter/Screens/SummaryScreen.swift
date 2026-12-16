@@ -18,6 +18,7 @@ struct SummaryScreen: View {
 
     @Environment(GymRepository.self) private var repo
     @Environment(CatalogStore.self) private var catalog
+    @Environment(WorkoutCenter.self) private var workouts
     @Environment(\.colors) private var c
 
     init(session: WorkoutSession, justFinished: Bool, route: Route) {
@@ -165,7 +166,12 @@ struct SummaryScreen: View {
                 repo.commitSession(session.id)
             }
             Router.shared.blocked.remove(route)
-            Router.shared.popToStart(of: repo.client)
+            if let next = workouts.next {
+                // Someone else is still training: back to them.
+                Router.shared.switchToWorkout(next.spec)
+            } else {
+                Router.shared.popToStart(of: repo.client)
+            }
         } else {
             Router.shared.pop()
         }

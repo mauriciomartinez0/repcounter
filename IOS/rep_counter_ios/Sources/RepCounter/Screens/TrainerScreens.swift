@@ -104,11 +104,13 @@ func formatRelativeDay(_ d: Date, now: Date = Date()) -> String {
 /// Clients being settled right now (their dialog is on screen).
 @MainActor private var settlingClients: Set<String> = []
 
-/// Something is being recorded for `client`: a workout, its summary before
-/// "Listo", or a session typed by hand. Those screens stay until finished.
+/// Something is being recorded for `client`: a workout in progress (on
+/// screen or in the background), its summary before "Listo", or a session
+/// typed by hand. Those stay until finished.
 @MainActor
-func recordingFor(_ client: ClientRef) -> Bool {
-    Router.shared.path.contains { route in
+func recordingFor(_ client: ClientRef, workouts: WorkoutCenter) -> Bool {
+    if workouts.workout(for: client) != nil { return true }
+    return Router.shared.path.contains { route in
         switch route {
         case .workout(let spec): spec.client == client
         case .summary(_, let justFinished, let c): justFinished && c == client
@@ -123,8 +125,10 @@ func recordingFor(_ client: ClientRef) -> Bool {
 /// that never reached their account, and deletes this phone's copy. Called
 /// whenever a link ends and whenever the screens change.
 @MainActor
-func settleGoneClients(trainer: TrainerController, repositories: RepositoryHub, user: UserProfile?) {
-    for client in trainer.goneClients where !settlingClients.contains(client.id) && !recordingFor(client) {
+func settleGoneClients(trainer: TrainerController, repositories: RepositoryHub, workouts: WorkoutCenter,
+                       user: UserProfile?) {
+    for client in trainer.goneClients
+    where !settlingClients.contains(client.id) && !recordingFor(client, workouts: workouts) {
         settlingClients.insert(client.id)
         Task {
             await settle(client, trainer: trainer, repositories: repositories, user: user)
@@ -137,10 +141,8 @@ func settleGoneClients(trainer: TrainerController, repositories: RepositoryHub, 
 private func settle(_ client: ClientRef, trainer: TrainerController, repositories: RepositoryHub,
                     user: UserProfile?) async {
     let router = Router.shared
-    if let first = router.path.firstIndex(where: { $0.client == client }) {
-        for route in router.path[first...] { router.blocked.remove(route) }
-        router.path = Array(router.path.prefix(first))
-    }
+    // Another person's workout or summary above them stays (see leaveScreens).
+    router.leaveScreens(of: client)
     if router.path.isEmpty && router.root == .home {
         router.homeTab = HomeTab.visible(for: user).contains(.clients) ? .clients : .routines
     }
@@ -228,7 +230,7 @@ struct ClientsTab: View {
                     .padding(EdgeInsets(top: 8, leading: kGutter, bottom: 24, trailing: kGutter))
             }
             .refreshable { await trainer.refreshClients() }
-            .contentMargins(.bottom, kTabBarInset, for: .scrollContent)
+            .tabBarMargin()
         }
         .task { await trainer.refreshClients() }
         .onChange(of: Router.shared.homeTab) { _, tab in
@@ -306,6 +308,7 @@ struct ClientDetailScreen: View {
     @Environment(RepositoryHub.self) private var repositories
     @Environment(TrainerController.self) private var trainer
     @Environment(SensorService.self) private var sensor
+    @Environment(WorkoutCenter.self) private var workouts
     @Environment(\.colors) private var c
     @State private var section = Section.routines
     @State private var assigning = false
@@ -426,13 +429,14 @@ struct ClientDetailScreen: View {
         let client = self.client
         let repo = self.repo
         let sensor = self.sensor
+        let workouts = self.workouts
         Task {
             let choice: TrainChoice? = await OverlayCenter.shared.sheet { finish in
                 AnyView(TrainSheet(name: client.name, routines: routines.filter { !$0.items.isEmpty },
                                    finish: finish))
             }
             switch choice {
-            case .routine(let routine): startRoutine(routine, repo: repo, sensor: sensor)
+            case .routine(let routine): startRoutine(routine, repo: repo, sensor: sensor, workouts: workouts)
             case .free:
                 Router.shared.pickExercises(title: "Entrenamiento libre", single: true) { picked in
                     guard let exercise = picked.first else { return }

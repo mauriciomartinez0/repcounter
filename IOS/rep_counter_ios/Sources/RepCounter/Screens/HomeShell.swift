@@ -5,6 +5,7 @@ import SwiftUI
 struct HomeShell: View {
     @Bindable private var router = Router.shared
     @Environment(AuthController.self) private var auth
+    @Environment(WorkoutCenter.self) private var workouts
     @State private var placed = false
 
     var body: some View {
@@ -18,14 +19,20 @@ struct HomeShell: View {
             tab(.history) { HistoryTab() }
             tab(.progress) { ProgressTab() }
         }
+        // The last rows clear the workouts pill too, when it shows.
+        .environment(\.tabBarInset, kTabBarInset + (workouts.workouts.isEmpty ? 0 : kWorkoutsPillSpace))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay {
             GeometryReader { geo in
-                FloatingTabBar(tabs: tabs, selected: $router.homeTab)
-                    // 24 from the edge of the screen, a little into the home
-                    // indicator's area; 12 on phones without one.
-                    .padding(.bottom, geo.safeAreaInsets.bottom > 0 ? -10 : 12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                VStack(spacing: 8) {
+                    // The way back to the workouts in progress, if any.
+                    ActiveWorkoutsPill()
+                    FloatingTabBar(tabs: tabs, selected: $router.homeTab)
+                }
+                // 24 from the edge of the screen, a little into the home
+                // indicator's area; 12 on phones without one.
+                .padding(.bottom, geo.safeAreaInsets.bottom > 0 ? -10 : 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
         }
@@ -47,6 +54,36 @@ struct HomeShell: View {
             .opacity(on ? 1 : 0)
             .allowsHitTesting(on)
             .accessibilityHidden(!on)
+    }
+}
+
+/// Height the workouts pill and its gap add over the tab bar.
+private let kWorkoutsPillSpace: CGFloat = 52
+
+private struct TabBarInsetKey: EnvironmentKey {
+    static let defaultValue = kTabBarInset
+}
+
+extension EnvironmentValues {
+    /// Space the home tabs leave under their last row: the floating tab bar
+    /// and, while there are workouts in progress, the pill above it.
+    var tabBarInset: CGFloat {
+        get { self[TabBarInsetKey.self] }
+        set { self[TabBarInsetKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// Leaves room under a home tab's scroll content for the floating bar
+    /// (see `tabBarInset`).
+    func tabBarMargin() -> some View { modifier(TabBarMargin()) }
+}
+
+private struct TabBarMargin: ViewModifier {
+    @Environment(\.tabBarInset) private var inset
+
+    func body(content: Content) -> some View {
+        content.contentMargins(.bottom, inset, for: .scrollContent)
     }
 }
 

@@ -5,8 +5,8 @@
 import SwiftUI
 import UIKit
 
-/// What a workout screen starts with. The controller is created when the
-/// screen opens.
+/// What a workout starts with. Its id is the workout's in the WorkoutCenter,
+/// which creates the controller when the workout starts.
 struct WorkoutSpec: Hashable {
     enum Kind: Hashable {
         case routine(Routine)
@@ -19,6 +19,9 @@ struct WorkoutSpec: Hashable {
     var choices: [Int: String] = [:]
     /// The trainer's client the workout is recorded for; nil for the user.
     var client: ClientRef? = nil
+    /// The same person's workout in progress to end ("Terminarlo y empezar
+    /// este") once this one really starts: after connecting the sensor.
+    var replaces: UUID? = nil
 }
 
 struct PickerRequest: Hashable {
@@ -77,6 +80,17 @@ enum Route: Hashable {
         }
     }
 
+    /// Shows the way back to the workouts in progress (ActiveWorkoutsPill).
+    /// Not on a workout, nor on the screens that are part of starting or
+    /// closing one.
+    var showsWorkoutsPill: Bool {
+        switch self {
+        case .workout, .connection, .picker, .register: false
+        case .summary(_, let justFinished, _): !justFinished
+        default: true
+        }
+    }
+
     /// The first screen of a client, which already says who it is.
     var isClientHome: Bool {
         if case .clientDetail = self { return true }
@@ -130,8 +144,9 @@ final class Router {
     /// The lime counter is on screen: the status bar must be dark on it.
     var limeScreen = false
 
-    /// Routes that cannot be left with the back swipe right now (a workout in
-    /// progress, unsaved edits).
+    /// Routes that cannot be left with the back swipe right now (unsaved
+    /// edits, a summary not yet confirmed). Not a workout: leaving it keeps
+    /// it running in the background (see WorkoutCenter).
     @ObservationIgnored var blocked: Set<Route> = []
     @ObservationIgnored private var pickerHandlers: [UUID: ([Exercise]) -> Void] = [:]
 
@@ -162,6 +177,39 @@ final class Router {
         } else {
             popToFirst()
         }
+    }
+
+    /// Shows the workout of `spec` instead of the current one (chips, after
+    /// a summary): the stack is rebuilt under its owner, so no screen of the
+    /// previous person stays under another person's workout.
+    func switchToWorkout(_ spec: WorkoutSpec) {
+        if let client = spec.client {
+            path = [.clientDetail(client), .workout(spec)]
+        } else {
+            path = [.workout(spec)]
+            if homeTab == .clients { homeTab = .routines }
+        }
+    }
+
+    /// Takes the screens of `client` off the stack (their link ended, or
+    /// they moved), putting `replacement` where they started. A workout or
+    /// a summary not yet confirmed of someone else above them stays, with
+    /// whatever covers it: only the client's own screens go then, and
+    /// nothing is put in their place.
+    func leaveScreens(of client: ClientRef, replacingWith replacement: [Route] = []) {
+        guard let first = path.firstIndex(where: { $0.client == client }) else { return }
+        let above = path[first...]
+        let othersRecording = above.contains { route in
+            guard route.client != client else { return false }
+            switch route {
+            case .workout, .manualSession: return true
+            case .summary(_, let justFinished, _): return justFinished
+            default: return false
+            }
+        }
+        let kept = othersRecording ? above.filter { $0.client != client } : []
+        for route in above where !kept.contains(route) { blocked.remove(route) }
+        path = Array(path.prefix(first)) + (othersRecording ? [] : replacement) + kept
     }
 
     func reset(to root: RootScreen) {

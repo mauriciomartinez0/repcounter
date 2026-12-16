@@ -6,24 +6,51 @@ struct SettingsScreen: View {
     @Environment(SettingsController.self) private var settings
     @Environment(SensorService.self) private var sensor
     @Environment(TrainerController.self) private var trainer
+    @Environment(WorkoutCenter.self) private var workouts
     @Environment(\.colors) private var c
 
     /// Tries to upload pending changes first (the clients' too, for a
     /// trainer); if some cannot go up, asks before deleting them along with
-    /// this phone's copy of the account.
+    /// this phone's copy of the account. The same question says that the
+    /// workouts in progress end: only once it is answered are they ended,
+    /// saved and uploaded. Whatever of them cannot go up is asked about again.
     private func signOut() async {
         if repositories.pendingChanges > 0 { await repositories.syncAll() }
         let pending = repositories.pendingChanges
-        if pending > 0 {
-            let ok = await confirm(
-                title: "¿Cerrar sesión sin subir todo?",
-                message: "Hay \(pending) \(plural(pending, "cambio", "cambios")) que todavía no "
+        let running = workouts.workouts
+        if pending > 0 || !running.isEmpty {
+            let n = running.count
+            let ending = running.isEmpty ? ""
+                : "Se \(plural(n, "termina", "terminan")) \(describeWorkouts(running)), con las series que ya "
+                    + "se hicieron."
+            let lost = pending == 0 ? ""
+                : "Hay \(pending) \(plural(pending, "cambio", "cambios")) que todavía no "
                     + "\(plural(pending, "llegó", "llegaron")) al servidor, probablemente por falta de internet. "
-                    + "Si cierras sesión ahora, \(plural(pending, "se pierde", "se pierden")).",
+                    + "Si cierras sesión ahora, \(plural(pending, "se pierde", "se pierden"))."
+            let ok = await confirm(
+                title: pending > 0 ? "¿Cerrar sesión sin subir todo?" : "¿Cerrar sesión?",
+                message: [ending, lost].filter { !$0.isEmpty }.joined(separator: " "),
                 confirmLabel: "Cerrar sesión",
                 destructive: true
             )
             if !ok { return }
+        }
+        if !running.isEmpty {
+            workouts.endAll()
+            await repositories.syncAll()
+            let unsent = repositories.pendingChanges - pending
+            if unsent > 0 {
+                // Kept on this phone if the user stays: nothing is lost then.
+                let ok = await confirm(
+                    title: "¿Cerrar sesión sin subir todo?",
+                    message: "\(unsent) \(plural(unsent, "cambio", "cambios")) de los entrenamientos que "
+                        + "terminaste no \(plural(unsent, "llegó", "llegaron")) al servidor. "
+                        + "Si cierras sesión ahora, \(plural(unsent, "se pierde", "se pierden")).",
+                    confirmLabel: "Cerrar sesión",
+                    destructive: true
+                )
+                if !ok { return }
+            }
         }
         sensor.cancel()
         // Codes from links were for this person, not whoever signs in next.
