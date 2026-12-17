@@ -135,7 +135,8 @@ final class WorkoutCenter {
     /// The workout to show after one ends: the one focused last.
     var next: ActiveWorkout? { recent.lazy.compactMap(workout(id:)).first ?? workouts.last }
 
-    /// Starts the workout of `spec`, which takes the sensor. Already started,
+    /// Starts the workout of `spec`, which takes the sensor when its first
+    /// set calibrates. Already started,
     /// it is only focused. If the same person already has another one in
     /// progress, that one is returned instead: one workout per person. With
     /// `spec.replaces`, that workout is ended first (saved, no summary).
@@ -179,16 +180,22 @@ final class WorkoutCenter {
         controller.onRestOver = { [weak self] in self?.restOver(id) }
         controller.onNeedsSensor = { [weak self] in self?.acquire(id) }
         controller.mayTakeSensor = { [weak self] in self?.mayTake(id) ?? true }
-        // First the one that had the sensor lets go of it (its set pauses):
-        // the new one calibrates right away.
-        let previous = owner
+        controller.onSensorFree = { [weak self] in self?.sensorFree(from: id) }
         let active = ActiveWorkout(spec: spec, controller: controller)
         workouts.append(active)
         focusedId = id
-        ownerId = id
-        previous?.controller.suspend()
+        visibleId = id
         noteRecent(id)
-        controller.start()
+        if owner == nil {
+            ownerId = id
+            controller.start()
+            if controller.phase == .finished { ownerId = nil }
+        } else {
+            // The one with the sensor keeps it until the new one's first set
+            // calibrates (see `acquire`): then its set pauses. A routine with
+            // nothing to do leaves it alone.
+            controller.start(takingSensor: true)
+        }
         return active
     }
 
@@ -227,7 +234,18 @@ final class WorkoutCenter {
     /// back (see WorkoutController.onScreen).
     func screenLeft(_ id: UUID) {
         if visibleId == id { visibleId = nil }
-        workout(id: id)?.controller.onScreen = false
+        workout(id: id)?.controller.screenLeft()
+    }
+
+    /// Workout `id` stopped counting a set with the sensor. If it is the
+    /// owner, the workout on screen may be waiting for the sensor: it looks
+    /// again. Later, not from inside the owner's own change.
+    private func sensorFree(from id: UUID) {
+        guard ownerId == id || ownerId == nil else { return }
+        Task { @MainActor [weak self] in
+            guard let self, let visibleId = self.visibleId, visibleId != self.ownerId else { return }
+            self.workout(id: visibleId)?.controller.sensorFreed()
+        }
     }
 
     /// Ends workout `id`: saves what was done (see WorkoutController.finish)
@@ -241,9 +259,12 @@ final class WorkoutCenter {
         recent.removeAll { $0 == id }
         if focusedId == id { focusedId = nil }
         if visibleId == id { visibleId = nil }
-        if ownerId == id { ownerId = nil }
+        let owned = ownerId == id
+        if owned { ownerId = nil }
         let session = active.controller.finish(save: save)
         active.controller.dispose()
+        // The sensor is free: a workout waiting on screen may take it.
+        if owned { sensorFree(from: id) }
         return session
     }
 
