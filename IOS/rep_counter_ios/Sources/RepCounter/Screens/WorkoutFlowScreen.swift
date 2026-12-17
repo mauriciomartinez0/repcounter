@@ -223,7 +223,7 @@ struct WorkoutFlowScreen: View {
     private func askToEnd() {
         guard let workout else { return }
         // While calibrating the board may still report an old count.
-        let hasSets = !workout.records.isEmpty
+        let hasSets = !workout.records.isEmpty || workout.pausedReps != nil
             || ([.counting, .analyzing, .reviewing].contains(workout.phase) && workout.reps > 0)
         Task {
             let end = await confirm(

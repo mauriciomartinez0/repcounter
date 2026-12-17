@@ -30,6 +30,15 @@ struct TraceRecorder {
         heights.removeAll()
     }
 
+    /// The set goes on after a pause (another person used the sensor): the
+    /// clock moves so the next packet lands one packet after the last one.
+    /// The pause is not recorded time: no straight line over it, no jump in
+    /// the height, and it does not count towards the ten minutes.
+    mutating func continueAfterGap(now: Date = Date()) {
+        guard start != nil, let last = times.last else { return }
+        start = now.addingTimeInterval(-(last + 1.0 / 20))
+    }
+
     /// One packet. Listeners also fire for things other than packets, so
     /// readings closer together than a packet are dropped.
     mutating func add(_ value: Double, at date: Date = Date()) {
